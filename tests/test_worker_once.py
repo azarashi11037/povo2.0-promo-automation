@@ -10,6 +10,51 @@ import povo_worker
 
 
 class RunOnceTests(unittest.TestCase):
+    def test_refresh_interval_is_urgent_near_expiry(self):
+        self.assertEqual(
+            povo_worker.refresh_interval(1_500, 1_000),
+            povo_worker.URGENT_REFRESH_SECONDS,
+        )
+
+    def test_refresh_interval_throttles_after_expiry(self):
+        self.assertEqual(
+            povo_worker.refresh_interval(999, 1_000),
+            povo_worker.AUTH_RETRY_SECONDS,
+        )
+
+    def test_refresh_is_immediate_when_credentials_advance(self):
+        self.assertTrue(
+            povo_worker.refresh_due(
+                expiry=2_000,
+                recorded_expiry=1_500,
+                now_epoch=1_000,
+                last_attempt=999,
+                previous_auth_ok=False,
+            )
+        )
+
+    def test_refresh_is_immediate_at_expiry_boundary(self):
+        self.assertTrue(
+            povo_worker.refresh_due(
+                expiry=1_000,
+                recorded_expiry=1_000,
+                now_epoch=1_000,
+                last_attempt=999,
+                previous_auth_ok=True,
+            )
+        )
+
+    def test_rejected_expired_session_is_throttled(self):
+        self.assertFalse(
+            povo_worker.refresh_due(
+                expiry=999,
+                recorded_expiry=999,
+                now_epoch=1_000,
+                last_attempt=999,
+                previous_auth_ok=False,
+            )
+        )
+
     def test_due_time_uses_minute_precision(self):
         value = datetime.fromisoformat("2026-08-31T00:41:47+09:00")
         self.assertEqual(

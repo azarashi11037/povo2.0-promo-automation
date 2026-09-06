@@ -33,7 +33,9 @@ SUBMIT_LOCK_FILE = DATA_DIR / "submit.lock"
 REDEMPTION_INTERVAL = timedelta(days=7, minutes=1)
 LOOP_SECONDS = 15
 NORMAL_REFRESH_SECONDS = 300
-AUTH_RETRY_SECONDS = 60
+EXPIRY_SAFETY_SECONDS = 10 * 60
+URGENT_REFRESH_SECONDS = 60
+AUTH_RETRY_SECONDS = 300
 MAX_HISTORY_BYTES = 1_000_000
 DEFAULT_EARLY_WAIT_SECONDS = 15 * 60
 
@@ -165,10 +167,36 @@ def current_expiry() -> int:
     return int(credentials.claims.get("exp", credentials.claims.get("expiry_time", 0)) or 0)
 
 
+def refresh_interval(expiry: int, now_epoch: int) -> int:
+    """Choose a conservative cadence while avoiding rejected-request spam."""
+    if expiry <= now_epoch:
+        return AUTH_RETRY_SECONDS
+    if expiry - now_epoch <= EXPIRY_SAFETY_SECONDS:
+        return URGENT_REFRESH_SECONDS
+    return NORMAL_REFRESH_SECONDS
+
+
+def refresh_due(
+    *,
+    expiry: int,
+    recorded_expiry: int,
+    now_epoch: int,
+    last_attempt: int,
+    previous_auth_ok: bool,
+) -> bool:
+    """Refresh immediately for replaced credentials or at the expiry boundary."""
+    if expiry > recorded_expiry:
+        return True
+    if expiry <= now_epoch and previous_auth_ok:
+        return True
+    return now_epoch - last_attempt >= refresh_interval(expiry, now_epoch)
+
+
 def refresh_session(*, force: bool = False) -> bool:
     runtime = load_runtime()
     now_epoch = int(time.time())
     last_attempt = int(runtime.get("last_refresh_attempt_epoch", 0) or 0)
+    recorded_expiry = int(runtime.get("token_expires_at_epoch", 0) or 0)
     try:
         expiry = current_expiry()
     except Exception as error:
@@ -182,15 +210,27 @@ def refresh_session(*, force: bool = False) -> bool:
         )
         return False
 
-    if not force and expiry > now_epoch and now_epoch - last_attempt < NORMAL_REFRESH_SECONDS:
+    previous_auth_ok = runtime.get("auth_ok") is True
+    attempt_due = refresh_due(
+        expiry=expiry,
+        recorded_expiry=recorded_expiry,
+        now_epoch=now_epoch,
+        last_attempt=last_attempt,
+        previous_auth_ok=previous_auth_ok,
+    )
+    if not force and not attempt_due:
+        locally_valid = expiry > now_epoch and previous_auth_ok
         save_runtime(
             {
-                "auth_ok": True,
+                "auth_ok": locally_valid,
+                "last_refresh_error": (
+                    None if locally_valid else runtime.get("last_refresh_error")
+                ),
                 "token_expires_at_epoch": expiry,
                 "worker_heartbeat_at": iso(),
             }
         )
-        return True
+        return locally_valid
 
     with file_lock(SESSION_LOCK_FILE):
         api = safe_client()
@@ -423,22 +463,20 @@ def main() -> int:
 
     append_history("worker_started")
     log("povo2.0 worker started.")
-    next_auth_retry = 0
     while running:
         try:
             auth_ok = refresh_session()
-            if not auth_ok:
-                next_auth_retry = int(time.time()) + AUTH_RETRY_SECONDS
             state = normalize_due_precision(load_state())
             save_runtime(
                 {
                     "worker_heartbeat_at": iso(),
                     "worker_running": True,
+                    "worker_error": None,
                     "scheduler_paused": bool(state.get("paused")),
                     "next_due_at": state.get("next_due_at"),
                 }
             )
-            if due_now(state) and not state.get("paused"):
+            if auth_ok and due_now(state) and not state.get("paused"):
                 result = redeem_once()
                 if result == 2:
                     time.sleep(AUTH_RETRY_SECONDS)

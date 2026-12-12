@@ -67,6 +67,7 @@ POVO_ENABLE_REDEMPTION=1
 ## 开发与测试
 
 ```bash
+ruff format --check .
 ruff check .
 mypy
 python3 -m unittest discover -s tests -v
@@ -151,6 +152,7 @@ POVO_ENABLE_REDEMPTION=1
 ## 開發與測試
 
 ```bash
+ruff format --check .
 ruff check .
 mypy
 python3 -m unittest discover -s tests -v
@@ -235,6 +237,7 @@ POVO_ENABLE_REDEMPTION=1
 ## 開発・テスト
 
 ```bash
+ruff format --check .
 ruff check .
 mypy
 python3 -m unittest discover -s tests -v
@@ -319,6 +322,7 @@ POVO_ENABLE_REDEMPTION=1
 ## Development & testing
 
 ```bash
+ruff format --check .
 ruff check .
 mypy
 python3 -m unittest discover -s tests -v

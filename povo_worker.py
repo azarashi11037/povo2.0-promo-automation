@@ -88,9 +88,7 @@ def load_runtime() -> dict[str, Any]:
     return load_json(RUNTIME_FILE, {})
 
 
-def save_runtime(
-    changes: dict[str, Any], *, base: dict[str, Any] | None = None
-) -> dict[str, Any]:
+def save_runtime(changes: dict[str, Any], *, base: dict[str, Any] | None = None) -> dict[str, Any]:
     runtime = dict(base) if base is not None else load_runtime()
     runtime.update(changes)
     atomic_json(RUNTIME_FILE, runtime)
@@ -138,9 +136,7 @@ def refresh_due(
     return now_epoch - last_attempt >= refresh_interval(expiry, now_epoch)
 
 
-def refresh_session(
-    *, force: bool = False, extra_runtime: dict[str, Any] | None = None
-) -> bool:
+def refresh_session(*, force: bool = False, extra_runtime: dict[str, Any] | None = None) -> bool:
     runtime = load_runtime()
     now_epoch = int(time.time())
     last_attempt = int(runtime.get("last_refresh_attempt_epoch", 0) or 0)
@@ -250,9 +246,7 @@ def redeem_once() -> int:
                     state["last_result"] = "pre_submit_auth_failure"
                     state["last_message"] = "Authentication failed before submission."
                     save_state(state)
-                    append_history(
-                        "pre_submit_auth_failure", http_status=refresh_status
-                    )
+                    append_history("pre_submit_auth_failure", http_status=refresh_status)
                     return 2
 
             code = read_code()

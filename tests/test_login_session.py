@@ -15,9 +15,13 @@ from tools.session_bundle import unpack
 
 def _jwt() -> str:
     header = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
-    payload = base64.urlsafe_b64encode(
-        json.dumps({"external_id": "user-1", "exp": int(time.time()) + 3600}).encode()
-    ).decode().rstrip("=")
+    payload = (
+        base64.urlsafe_b64encode(
+            json.dumps({"external_id": "user-1", "exp": int(time.time()) + 3600}).encode()
+        )
+        .decode()
+        .rstrip("=")
+    )
     return f"{header}.{payload}.signature"
 
 
@@ -84,9 +88,7 @@ class LoginSessionTests(unittest.TestCase):
         self.assertNotIn(b"123456", encoded)
         restored = self.root / "restored"
         unpack(session, restored, self.key)
-        credentials = Credentials.load(
-            restored / "credentials.xml", restored / "device.xml"
-        )
+        credentials = Credentials.load(restored / "credentials.xml", restored / "device.xml")
         self.assertEqual(credentials.token, token)
         state = json.loads((restored / "state.json").read_text(encoding="utf-8"))
         self.assertIsNone(state["next_due_at"])

@@ -63,6 +63,7 @@ POVO_ENABLE_REDEMPTION=1
 ## 開發與測試
 
 ```bash
+ruff format --check .
 ruff check .
 mypy
 python3 -m unittest discover -s tests -v

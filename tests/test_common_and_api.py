@@ -19,9 +19,7 @@ def _jwt(exp_offset: int = 3600) -> str:
     header = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
     payload = (
         base64.urlsafe_b64encode(
-            json.dumps(
-                {"external_id": "user-42", "exp": int(time.time()) + exp_offset}
-            ).encode()
+            json.dumps({"external_id": "user-42", "exp": int(time.time()) + exp_offset}).encode()
         )
         .decode()
         .rstrip("=")
@@ -52,9 +50,7 @@ class CommonUtilitiesTests(unittest.TestCase):
     def test_read_history_tail_handles_large_file_and_bad_lines(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             hist = Path(temporary) / "history.jsonl"
-            lines = [
-                json.dumps({"time": f"t-{i}", "event": f"evt-{i}"}) for i in range(1500)
-            ]
+            lines = [json.dumps({"time": f"t-{i}", "event": f"evt-{i}"}) for i in range(1500)]
             lines.append("{corrupted json")
             lines.append(json.dumps({"time": "t-last", "event": "evt-last"}))
             hist.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -68,18 +64,14 @@ class CommonUtilitiesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             hist = Path(temporary) / "history.jsonl"
             for i in range(25):
-                povo_common.append_history(
-                    hist, f"e-{i}", max_bytes=400, keep_lines=5
-                )
+                povo_common.append_history(hist, f"e-{i}", max_bytes=400, keep_lines=5)
             self.assertEqual(hist.stat().st_mode & 0o777, 0o600)
             remaining = hist.read_text(encoding="utf-8").splitlines()
             self.assertLessEqual(len(remaining), 10)
             self.assertIn("e-24", remaining[-1])
 
     def test_parse_future_due_and_promo_validation(self) -> None:
-        future = (povo_common.now_jst() + timedelta(hours=2)).strftime(
-            "%Y-%m-%dT%H:%M"
-        )
+        future = (povo_common.now_jst() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
         parsed = povo_common.parse_future_due(future)
         self.assertEqual(parsed.tzinfo, povo_common.JST)
 
@@ -108,9 +100,7 @@ class CredentialsAndClientTests(unittest.TestCase):
             self.assertEqual(created.token, token1)
 
             # Warm cache hit must not invoke _decrypt
-            with patch.object(
-                povo_api, "_decrypt", side_effect=AssertionError("cache miss")
-            ):
+            with patch.object(povo_api, "_decrypt", side_effect=AssertionError("cache miss")):
                 loaded = povo_api.Credentials.load(cred_path, dev_path)
                 self.assertEqual(loaded.token, token1)
                 self.assertEqual(loaded.expiry, created.expiry)
@@ -188,9 +178,7 @@ class HealthcheckTests(unittest.TestCase):
                 self.assertEqual(healthcheck.worker_health(), 0)
 
                 stale = (povo_common.now_jst() - timedelta(minutes=5)).isoformat()
-                runtime.write_text(
-                    json.dumps({"worker_heartbeat_at": stale}), encoding="utf-8"
-                )
+                runtime.write_text(json.dumps({"worker_heartbeat_at": stale}), encoding="utf-8")
                 self.assertEqual(healthcheck.worker_health(), 1)
 
                 runtime.write_text("not-json", encoding="utf-8")

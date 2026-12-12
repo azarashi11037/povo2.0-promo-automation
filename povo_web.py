@@ -127,9 +127,7 @@ def valid_login(header: str | None) -> bool:
         auth = load_auth()
         salt = bytes.fromhex(str(auth["salt"]))
         expected = bytes.fromhex(str(auth["password_hash"]))
-        actual = hashlib.pbkdf2_hmac(
-            "sha256", password.encode(), salt, int(auth["iterations"])
-        )
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, int(auth["iterations"]))
         ok = hmac.compare_digest(username, str(auth["username"])) and hmac.compare_digest(
             actual, expected
         )
@@ -266,9 +264,7 @@ class Handler(BaseHTTPRequestHandler):
                         status, result = api.refresh(persist=True)
                         ok = status == 200 and bool(result.get("valid_auth_token"))
                 append_history(
-                    "manual_auth_probe"
-                    if path.endswith("probe")
-                    else "manual_session_refresh"
+                    "manual_auth_probe" if path.endswith("probe") else "manual_session_refresh"
                 )
                 self.send_json(
                     200 if ok else 502,

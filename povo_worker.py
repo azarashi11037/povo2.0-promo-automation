@@ -4,21 +4,27 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
-import json
 import os
-import re
 import signal
 import time
-from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from types import FrameType
+from typing import Any
 
 from povo_api import Credentials, PovoClient
+from povo_common import JST as JST
+from povo_common import MAX_HISTORY_BYTES as MAX_HISTORY_BYTES
+from povo_common import append_history as _append_history
+from povo_common import atomic_json as atomic_json
+from povo_common import file_lock as file_lock
+from povo_common import iso as iso
+from povo_common import iso_minute as iso_minute
+from povo_common import load_json as load_json
+from povo_common import now_jst as now_jst
+from povo_common import parse_dt as parse_dt
+from povo_common import validate_promo_code
 
-
-JST = ZoneInfo("Asia/Tokyo")
 DATA_DIR = Path(os.environ.get("POVO_DATA_DIR", "/data"))
 CREDENTIALS_FILE = DATA_DIR / "credentials.xml"
 DEVICE_FILE = DATA_DIR / "device.xml"
@@ -36,93 +42,36 @@ NORMAL_REFRESH_SECONDS = 300
 EXPIRY_SAFETY_SECONDS = 10 * 60
 URGENT_REFRESH_SECONDS = 60
 AUTH_RETRY_SECONDS = 300
-MAX_HISTORY_BYTES = 1_000_000
 DEFAULT_EARLY_WAIT_SECONDS = 15 * 60
+
+_DEFAULT_STATE: dict[str, Any] = {
+    "version": 2,
+    "phase": "scheduled",
+    "paused": True,
+    "next_due_at": None,
+    "last_success_at": None,
+    "last_attempt_at": None,
+    "last_result": "not_configured",
+    "last_message": "A next due time must be configured.",
+}
 
 running = True
 
 
-def now_jst() -> datetime:
-    return datetime.now(JST)
-
-
-def iso(value: datetime | None = None) -> str:
-    return (value or now_jst()).astimezone(JST).isoformat(timespec="seconds")
-
-
-def iso_minute(value: datetime) -> str:
-    return value.astimezone(JST).replace(second=0, microsecond=0).isoformat(
-        timespec="minutes"
-    )
-
-
-def parse_dt(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=JST)
-    return parsed.astimezone(JST)
-
-
-def atomic_json(path: Path, value: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    temporary.chmod(0o600)
-    temporary.replace(path)
-
-
-@contextmanager
-def file_lock(path: Path, *, blocking: bool = True):
-    with path.open("a+", encoding="utf-8") as handle:
-        operation = fcntl.LOCK_EX
-        if not blocking:
-            operation |= fcntl.LOCK_NB
-        try:
-            fcntl.flock(handle.fileno(), operation)
-        except BlockingIOError:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def load_json(path: Path, default: dict) -> dict:
-    if not path.exists():
-        return dict(default)
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def load_state() -> dict:
-    state = load_json(
-        STATE_FILE,
-        {
-            "version": 2,
-            "phase": "scheduled",
-            "paused": True,
-            "next_due_at": None,
-            "last_success_at": None,
-            "last_attempt_at": None,
-            "last_result": "not_configured",
-            "last_message": "A next due time must be configured.",
-        },
-    )
+def load_state() -> dict[str, Any]:
+    state = load_json(STATE_FILE, _DEFAULT_STATE)
     state.setdefault("paused", False)
     state["version"] = max(int(state.get("version", 1)), 2)
     return state
 
 
-def save_state(state: dict) -> None:
+def save_state(state: dict[str, Any]) -> None:
     state["updated_at"] = iso()
     with file_lock(STATE_LOCK_FILE):
         atomic_json(STATE_FILE, state)
 
 
-def normalize_due_precision(state: dict) -> dict:
+def normalize_due_precision(state: dict[str, Any]) -> dict[str, Any]:
     due = parse_dt(state.get("next_due_at"))
     if due is None:
         return state
@@ -133,25 +82,21 @@ def normalize_due_precision(state: dict) -> dict:
     return state
 
 
-def load_runtime() -> dict:
+def load_runtime() -> dict[str, Any]:
     return load_json(RUNTIME_FILE, {})
 
 
-def save_runtime(changes: dict) -> dict:
-    runtime = load_runtime()
+def save_runtime(
+    changes: dict[str, Any], *, base: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    runtime = dict(base) if base is not None else load_runtime()
     runtime.update(changes)
     atomic_json(RUNTIME_FILE, runtime)
     return runtime
 
 
-def append_history(event: str, **details) -> None:
-    entry = {"time": iso(), "event": event, **details}
-    with HISTORY_FILE.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    HISTORY_FILE.chmod(0o600)
-    if HISTORY_FILE.stat().st_size > MAX_HISTORY_BYTES:
-        lines = HISTORY_FILE.read_text(encoding="utf-8").splitlines()[-300:]
-        HISTORY_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+def append_history(event: str, **details: Any) -> None:
+    _append_history(HISTORY_FILE, event, max_bytes=MAX_HISTORY_BYTES, **details)
 
 
 def log(message: str) -> None:
@@ -163,8 +108,7 @@ def safe_client() -> PovoClient:
 
 
 def current_expiry() -> int:
-    credentials = Credentials.load(CREDENTIALS_FILE, DEVICE_FILE)
-    return int(credentials.claims.get("exp", credentials.claims.get("expiry_time", 0)) or 0)
+    return Credentials.load(CREDENTIALS_FILE, DEVICE_FILE).expiry
 
 
 def refresh_interval(expiry: int, now_epoch: int) -> int:
@@ -192,21 +136,27 @@ def refresh_due(
     return now_epoch - last_attempt >= refresh_interval(expiry, now_epoch)
 
 
-def refresh_session(*, force: bool = False) -> bool:
+def refresh_session(
+    *, force: bool = False, extra_runtime: dict[str, Any] | None = None
+) -> bool:
     runtime = load_runtime()
     now_epoch = int(time.time())
     last_attempt = int(runtime.get("last_refresh_attempt_epoch", 0) or 0)
     recorded_expiry = int(runtime.get("token_expires_at_epoch", 0) or 0)
+    extra = extra_runtime or {}
     try:
         expiry = current_expiry()
     except Exception as error:
+        heartbeat = iso()
         save_runtime(
             {
+                **extra,
                 "auth_ok": False,
-                "last_refresh_at": iso(),
+                "last_refresh_at": heartbeat,
                 "last_refresh_error": type(error).__name__,
-                "worker_heartbeat_at": iso(),
-            }
+                "worker_heartbeat_at": heartbeat,
+            },
+            base=runtime,
         )
         return False
 
@@ -222,13 +172,15 @@ def refresh_session(*, force: bool = False) -> bool:
         locally_valid = expiry > now_epoch and previous_auth_ok
         save_runtime(
             {
+                **extra,
                 "auth_ok": locally_valid,
                 "last_refresh_error": (
                     None if locally_valid else runtime.get("last_refresh_error")
                 ),
                 "token_expires_at_epoch": expiry,
                 "worker_heartbeat_at": iso(),
-            }
+            },
+            base=runtime,
         )
         return locally_valid
 
@@ -236,17 +188,20 @@ def refresh_session(*, force: bool = False) -> bool:
         api = safe_client()
         status, result = api.refresh(persist=True)
         valid = status == 200 and bool(result.get("valid_auth_token"))
-        expiry = current_expiry() if valid else expiry
+        expiry = api.credentials.expiry if valid else expiry
+        heartbeat = iso()
         save_runtime(
             {
+                **extra,
                 "auth_ok": valid,
-                "last_refresh_at": iso(),
+                "last_refresh_at": heartbeat,
                 "last_refresh_attempt_epoch": now_epoch,
                 "last_refresh_http": status,
                 "last_refresh_error": None if valid else "refresh_rejected",
                 "token_expires_at_epoch": expiry,
-                "worker_heartbeat_at": iso(),
-            }
+                "worker_heartbeat_at": heartbeat,
+            },
+            base=runtime,
         )
     if valid:
         append_history("session_refresh", http_status=status, token_expiry=expiry)
@@ -257,9 +212,7 @@ def refresh_session(*, force: bool = False) -> bool:
 
 def read_code() -> str:
     code = CODE_FILE.read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}", code):
-        raise ValueError("The protected promo code has an unsupported format.")
-    return code
+    return validate_promo_code(code, label="The protected promo code")
 
 
 def redeem_once() -> int:
@@ -311,10 +264,8 @@ def redeem_once() -> int:
                 append_history("submission_unknown", error_type=type(error).__name__)
                 return 3
 
-        code_valid = result.get("codeValid") if isinstance(result, dict) else None
-        diagnostic = (
-            result.get("_safe_diagnostic", {}) if isinstance(result, dict) else {}
-        )
+        code_valid = result.get("codeValid")
+        diagnostic = result.get("_safe_diagnostic", {})
         state = load_state()
         if status == 200 and code_valid is True:
             completed = now_jst()
@@ -346,17 +297,17 @@ def redeem_once() -> int:
         return 3
 
 
-def due_now(state: dict) -> bool:
+def due_now(state: dict[str, Any]) -> bool:
     due = parse_dt(state.get("next_due_at"))
     return bool(due and now_jst() >= due)
 
 
-def seconds_until_due(state: dict) -> float | None:
+def seconds_until_due(state: dict[str, Any]) -> float | None:
     due = parse_dt(state.get("next_due_at"))
     return None if due is None else (due - now_jst()).total_seconds()
 
 
-def wait_for_due(state: dict, max_wait_seconds: int) -> bool:
+def wait_for_due(state: dict[str, Any], max_wait_seconds: int) -> bool:
     """Wait only when a scheduled runner started shortly before the due minute."""
     due = parse_dt(state.get("next_due_at"))
     if due is None:
@@ -377,7 +328,7 @@ def wait_for_due(state: dict, max_wait_seconds: int) -> bool:
     return True
 
 
-def handle_signal(_signum, _frame) -> None:
+def handle_signal(_signum: int, _frame: FrameType | None) -> None:
     global running
     running = False
 
@@ -414,10 +365,13 @@ def run_once(
     if state.get("paused"):
         log("Scheduler is paused; session refresh completed.")
         return 0
-    if not redeem_now and not is_due:
-        if not wait_until_due or not wait_for_due(state, max_wait_seconds):
-            log("Redemption is not due; session refresh completed.")
-            return 0
+    if (
+        not redeem_now
+        and not is_due
+        and (not wait_until_due or not wait_for_due(state, max_wait_seconds))
+    ):
+        log("Redemption is not due; session refresh completed.")
+        return 0
     if redeem_now:
         log("A manually confirmed immediate redemption was requested.")
     return redeem_once()
@@ -465,11 +419,9 @@ def main() -> int:
     log("povo2.0 worker started.")
     while running:
         try:
-            auth_ok = refresh_session()
             state = normalize_due_precision(load_state())
-            save_runtime(
-                {
-                    "worker_heartbeat_at": iso(),
+            auth_ok = refresh_session(
+                extra_runtime={
                     "worker_running": True,
                     "worker_error": None,
                     "scheduler_paused": bool(state.get("paused")),

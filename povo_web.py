@@ -4,24 +4,33 @@
 from __future__ import annotations
 
 import base64
-import fcntl
+import contextlib
 import hashlib
 import hmac
 import json
 import os
-import time
-from contextlib import contextmanager
+import threading
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
 
 from povo_api import Credentials, PovoClient
+from povo_common import append_history as _append_history
+from povo_common import (
+    atomic_json,
+    file_lock,
+    iso,
+    iso_minute,
+    load_json,
+    now_jst,
+    parse_dt,
+    parse_future_due,
+    read_history_tail,
+)
 
-
-JST = ZoneInfo("Asia/Tokyo")
 DATA_DIR = Path(os.environ.get("POVO_DATA_DIR", "/data"))
 STATE_FILE = DATA_DIR / "state.json"
 RUNTIME_FILE = DATA_DIR / "runtime.json"
@@ -32,6 +41,12 @@ SESSION_LOCK_FILE = DATA_DIR / "session.lock"
 CREDENTIALS_FILE = DATA_DIR / "credentials.xml"
 DEVICE_FILE = DATA_DIR / "device.xml"
 PORT = int(os.environ.get("POVO_WEB_PORT", "8080"))
+
+_AUTH_CACHE_PEPPER = os.urandom(32)
+_AUTH_CACHE_MAX = 16
+_AUTH_CACHE_LOCK = threading.Lock()
+_AUTH_CACHE_KEY_STAT: tuple[Path, int, int] | None = None
+_AUTH_VERIFIED_DIGESTS: set[bytes] = set()
 
 
 HTML = r"""<!doctype html>
@@ -69,7 +84,6 @@ HTML = r"""<!doctype html>
 <script>
 let snapshot={};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function fmtEpoch(v){if(!v)return '未知';return new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Tokyo',hour12:false})+' JST'}
 function fmtIso(v){if(!v)return '未设置';return new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Tokyo',hour12:false})+' JST'}
 async function api(path,opt={}){opt.headers={...(opt.headers||{}),'X-Povo-Action':'dashboard'};const r=await fetch(path,opt);const j=await r.json();if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
 async function load(){try{snapshot=await api('/api/status');auth.textContent=snapshot.runtime.auth_ok?'正常':'异常';auth.className='value '+(snapshot.runtime.auth_ok?'ok':'bad');worker.textContent=snapshot.worker_healthy?'运行中':'无心跳';worker.className='value '+(snapshot.worker_healthy?'ok':'bad');next.textContent=fmtIso(snapshot.state.next_due_at);phase.textContent=snapshot.state.paused?'已暂停':(snapshot.state.phase||'未知');phase.className='value '+(snapshot.state.paused?'bad':'ok');last.textContent=(snapshot.state.last_result||'—')+' · '+(snapshot.state.last_message||'');pauseBtn.textContent=snapshot.state.paused?'恢复调度':'暂停调度';schedule.value=snapshot.schedule_input||'';history.innerHTML=(snapshot.history||[]).map(x=>`<div class="event"><b>${esc(x.event)}</b><br><small>${esc(x.time)}</small></div>`).join('')||'暂无记录';}catch(e){message.textContent='读取失败：'+e.message}}
@@ -78,102 +92,75 @@ async function togglePause(){await action(snapshot.state.paused?'resume':'pause'
 async function setSchedule(){if(!schedule.value)return; if(!confirm('确认修改下次执行时间？此操作不会立即兑换。'))return;message.textContent='保存中…';try{const j=await api('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({value:schedule.value})});message.textContent=j.message;await load()}catch(e){message.textContent='失败：'+e.message}}
 load();setInterval(load,15000);
 </script></body></html>"""
-
-
-@contextmanager
-def file_lock(path: Path):
-    with path.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def read_json(path: Path, default: dict) -> dict:
-    if not path.exists():
-        return dict(default)
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def atomic_json(path: Path, value: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    temporary.chmod(0o600)
-    temporary.replace(path)
+HTML_BYTES = HTML.encode("utf-8")
 
 
 def append_history(event: str) -> None:
-    with HISTORY_FILE.open("a", encoding="utf-8") as handle:
-        handle.write(
-            json.dumps(
-                {
-                    "time": datetime.now(JST).isoformat(timespec="seconds"),
-                    "event": event,
-                },
-                ensure_ascii=False,
-            )
-            + "\n"
-        )
+    _append_history(HISTORY_FILE, event)
 
 
-def load_auth() -> dict:
-    return read_json(AUTH_FILE, {})
+def load_auth() -> dict[str, Any]:
+    return load_json(AUTH_FILE, {})
 
 
 def valid_login(header: str | None) -> bool:
+    """Verify HTTP Basic auth with a stat-validated, non-plaintext verification cache."""
+    global _AUTH_CACHE_KEY_STAT
     if not header or not header.startswith("Basic "):
         return False
     try:
+        resolved = AUTH_FILE.resolve()
+        st = resolved.stat()
+        stat_key = (resolved, st.st_mtime_ns, st.st_size)
+        header_digest = hmac.new(
+            _AUTH_CACHE_PEPPER, header.encode("utf-8"), hashlib.sha256
+        ).digest()
+        with _AUTH_CACHE_LOCK:
+            if stat_key != _AUTH_CACHE_KEY_STAT:
+                _AUTH_VERIFIED_DIGESTS.clear()
+                _AUTH_CACHE_KEY_STAT = stat_key
+            elif header_digest in _AUTH_VERIFIED_DIGESTS:
+                return True
+
         raw = base64.b64decode(header[6:]).decode("utf-8")
         username, password = raw.split(":", 1)
         auth = load_auth()
-        salt = bytes.fromhex(auth["salt"])
-        expected = bytes.fromhex(auth["password_hash"])
+        salt = bytes.fromhex(str(auth["salt"]))
+        expected = bytes.fromhex(str(auth["password_hash"]))
         actual = hashlib.pbkdf2_hmac(
             "sha256", password.encode(), salt, int(auth["iterations"])
         )
-        return hmac.compare_digest(username, auth["username"]) and hmac.compare_digest(
+        ok = hmac.compare_digest(username, str(auth["username"])) and hmac.compare_digest(
             actual, expected
         )
+        if ok:
+            with _AUTH_CACHE_LOCK:
+                if stat_key == _AUTH_CACHE_KEY_STAT:
+                    if len(_AUTH_VERIFIED_DIGESTS) >= _AUTH_CACHE_MAX:
+                        _AUTH_VERIFIED_DIGESTS.clear()
+                    _AUTH_VERIFIED_DIGESTS.add(header_digest)
+        return ok
     except Exception:
         return False
 
 
-def history() -> list[dict]:
-    if not HISTORY_FILE.exists():
-        return []
-    output = []
-    for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines()[-20:]:
-        try:
-            item = json.loads(line)
-            output.append({"time": item.get("time"), "event": item.get("event")})
-        except json.JSONDecodeError:
-            pass
-    return list(reversed(output))
+def history() -> list[dict[str, Any]]:
+    return read_history_tail(HISTORY_FILE, limit=20)
 
 
 def schedule_input(value: str | None) -> str:
-    if not value:
-        return ""
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=JST)
-    return parsed.astimezone(JST).strftime("%Y-%m-%dT%H:%M")
+    parsed = parse_dt(value)
+    return "" if parsed is None else parsed.strftime("%Y-%m-%dT%H:%M")
 
 
-def status_payload() -> dict:
-    state = read_json(STATE_FILE, {})
-    runtime = read_json(RUNTIME_FILE, {})
+def status_payload() -> dict[str, Any]:
+    state = load_json(STATE_FILE, {})
+    runtime = load_json(RUNTIME_FILE, {})
     heartbeat = runtime.get("worker_heartbeat_at")
     healthy = False
-    if heartbeat:
-        try:
-            healthy = (datetime.now(JST) - datetime.fromisoformat(heartbeat)).total_seconds() < 60
-        except ValueError:
-            pass
+    if isinstance(heartbeat, str) and heartbeat:
+        with contextlib.suppress(ValueError):
+            healthy = (now_jst() - datetime.fromisoformat(heartbeat)).total_seconds() < 60
     return {
         "state": state,
         "runtime": runtime,
@@ -186,8 +173,8 @@ def status_payload() -> dict:
 class Handler(BaseHTTPRequestHandler):
     server_version = "povo2.0-dashboard/1.0"
 
-    def log_message(self, fmt, *args):
-        print(f"{self.address_string()} {fmt % args}", flush=True)
+    def log_message(self, format: str, *args: Any) -> None:
+        print(f"{self.address_string()} {format % args}", flush=True)
 
     def headers_common(self, content_type: str, length: int) -> None:
         self.send_header("Content-Type", content_type)
@@ -200,8 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
         )
 
-    def send_json(self, status: int, value: dict) -> None:
-        body = json.dumps(value, ensure_ascii=False).encode()
+    def send_json(self, status: int, value: dict[str, Any]) -> None:
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.headers_common("application/json; charset=utf-8", len(body))
         self.end_headers()
@@ -218,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         return False
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/healthz":
             self.send_json(200, {"ok": True})
@@ -226,18 +213,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.require_auth():
             return
         if path == "/":
-            body = HTML.encode()
             self.send_response(200)
-            self.headers_common("text/html; charset=utf-8", len(body))
+            self.headers_common("text/html; charset=utf-8", len(HTML_BYTES))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(HTML_BYTES)
             return
         if path == "/api/status":
             self.send_json(200, status_payload())
             return
         self.send_json(404, {"error": "not_found"})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if not self.require_auth():
             return
         if self.headers.get("X-Povo-Action") != "dashboard":
@@ -247,43 +233,43 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in {"/api/pause", "/api/resume"}:
                 with file_lock(STATE_LOCK_FILE):
-                    state = read_json(STATE_FILE, {})
+                    state = load_json(STATE_FILE, {})
                     state["paused"] = path.endswith("pause")
-                    state["updated_at"] = datetime.now(JST).isoformat(timespec="seconds")
+                    state["updated_at"] = iso()
                     atomic_json(STATE_FILE, state)
-                append_history("scheduler_paused" if state["paused"] else "scheduler_resumed")
-                self.send_json(200, {"message": "调度已暂停" if state["paused"] else "调度已恢复"})
+                paused = bool(state["paused"])
+                append_history("scheduler_paused" if paused else "scheduler_resumed")
+                self.send_json(200, {"message": "调度已暂停" if paused else "调度已恢复"})
                 return
             if path == "/api/schedule":
                 length = min(int(self.headers.get("Content-Length", "0")), 2048)
-                value = json.loads(self.rfile.read(length)).get("value")
-                parsed = datetime.fromisoformat(value)
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=JST)
-                parsed = parsed.astimezone(JST)
-                if parsed <= datetime.now(JST):
-                    raise ValueError("time_must_be_future")
+                payload: Any = json.loads(self.rfile.read(length))
+                value = payload.get("value") if isinstance(payload, dict) else None
+                if not isinstance(value, str):
+                    raise ValueError("invalid_schedule_value")
+                parsed = parse_future_due(value)
                 with file_lock(STATE_LOCK_FILE):
-                    state = read_json(STATE_FILE, {})
-                    state["next_due_at"] = parsed.replace(
-                        second=0, microsecond=0
-                    ).isoformat(timespec="minutes")
-                    state["updated_at"] = datetime.now(JST).isoformat(timespec="seconds")
+                    state = load_json(STATE_FILE, {})
+                    state["next_due_at"] = iso_minute(parsed)
+                    state["updated_at"] = iso()
                     atomic_json(STATE_FILE, state)
                 append_history("schedule_changed")
                 self.send_json(200, {"message": "下次执行时间已保存"})
                 return
             if path in {"/api/probe", "/api/refresh"}:
                 with file_lock(SESSION_LOCK_FILE):
-                    credentials = Credentials.load(CREDENTIALS_FILE, DEVICE_FILE)
-                    api = PovoClient(credentials)
+                    api = PovoClient(Credentials.load(CREDENTIALS_FILE, DEVICE_FILE))
                     if path.endswith("probe"):
                         status, result = api.profile_probe()
-                        ok = status == 200 and result.get("authenticated")
+                        ok = status == 200 and bool(result.get("authenticated"))
                     else:
                         status, result = api.refresh(persist=True)
-                        ok = status == 200 and result.get("valid_auth_token")
-                append_history("manual_auth_probe" if path.endswith("probe") else "manual_session_refresh")
+                        ok = status == 200 and bool(result.get("valid_auth_token"))
+                append_history(
+                    "manual_auth_probe"
+                    if path.endswith("probe")
+                    else "manual_session_refresh"
+                )
                 self.send_json(
                     200 if ok else 502,
                     {"message": "认证正常" if ok else "认证失败", "http_status": status},

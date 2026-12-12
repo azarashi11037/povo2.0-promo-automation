@@ -7,7 +7,7 @@ import argparse
 import os
 import signal
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -43,6 +43,8 @@ EXPIRY_SAFETY_SECONDS = 10 * 60
 URGENT_REFRESH_SECONDS = 60
 AUTH_RETRY_SECONDS = 300
 DEFAULT_EARLY_WAIT_SECONDS = 15 * 60
+PRE_DUE_PREPARE_SECONDS = 20
+RECENT_REFRESH_GRACE_SECONDS = 45
 
 _DEFAULT_STATE: dict[str, Any] = {
     "version": 2,
@@ -234,13 +236,24 @@ def redeem_once() -> int:
 
         with file_lock(SESSION_LOCK_FILE):
             api = safe_client()
-            refresh_status, refresh = api.refresh(persist=True)
-            if refresh_status != 200 or not refresh.get("valid_auth_token"):
-                state["last_result"] = "pre_submit_auth_failure"
-                state["last_message"] = "Authentication failed before submission."
-                save_state(state)
-                append_history("pre_submit_auth_failure", http_status=refresh_status)
-                return 2
+            now_epoch = int(time.time())
+            runtime = load_runtime()
+            last_refresh = int(runtime.get("last_refresh_attempt_epoch", 0) or 0)
+            freshly_refreshed = (
+                runtime.get("auth_ok") is True
+                and 0 <= now_epoch - last_refresh <= RECENT_REFRESH_GRACE_SECONDS
+                and api.credentials.expiry - now_epoch > EXPIRY_SAFETY_SECONDS
+            )
+            if not freshly_refreshed:
+                refresh_status, refresh = api.refresh(persist=True)
+                if refresh_status != 200 or not refresh.get("valid_auth_token"):
+                    state["last_result"] = "pre_submit_auth_failure"
+                    state["last_message"] = "Authentication failed before submission."
+                    save_state(state)
+                    append_history(
+                        "pre_submit_auth_failure", http_status=refresh_status
+                    )
+                    return 2
 
             code = read_code()
             state["phase"] = "submitting"
@@ -307,6 +320,28 @@ def seconds_until_due(state: dict[str, Any]) -> float | None:
     return None if due is None else (due - now_jst()).total_seconds()
 
 
+def next_loop_sleep_seconds(state: dict[str, Any]) -> float:
+    """Clamp daemon sleep so it wakes in time to pre-refresh before the due minute."""
+    if state.get("paused") or state.get("phase") in {"submitting", "unknown"}:
+        return float(LOOP_SECONDS)
+    remaining = seconds_until_due(state)
+    if remaining is None or remaining <= 0:
+        return float(LOOP_SECONDS)
+    if remaining <= PRE_DUE_PREPARE_SECONDS:
+        return 0.0
+    return min(float(LOOP_SECONDS), max(0.5, remaining - PRE_DUE_PREPARE_SECONDS))
+
+
+def sleep_until_due(due: datetime) -> bool:
+    """Sleep accurately until *due* while remaining responsive to stop signals."""
+    while running:
+        remaining = (due - now_jst()).total_seconds()
+        if remaining <= 0:
+            return True
+        time.sleep(min(remaining, 1.0))
+    return False
+
+
 def wait_for_due(state: dict[str, Any], max_wait_seconds: int) -> bool:
     """Wait only when a scheduled runner started shortly before the due minute."""
     due = parse_dt(state.get("next_due_at"))
@@ -321,8 +356,23 @@ def wait_for_due(state: dict[str, Any], max_wait_seconds: int) -> bool:
         f"Runner started {int(remaining)} seconds before the due minute; "
         "waiting with the refreshed session ready."
     )
+    pre_refreshed = False
     while remaining > 0:
-        time.sleep(min(remaining, 5))
+        if remaining > PRE_DUE_PREPARE_SECONDS:
+            time.sleep(min(remaining - PRE_DUE_PREPARE_SECONDS, 5.0))
+            if not refresh_session():
+                log("Session refresh failed while waiting for due minute.")
+                return False
+        else:
+            if not pre_refreshed:
+                if not refresh_session(force=True):
+                    log("Pre-due session refresh failed; aborting wait.")
+                    return False
+                pre_refreshed = True
+            remaining = (due - now_jst()).total_seconds()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 1.0))
         remaining = (due - now_jst()).total_seconds()
     log("The due minute has been reached; starting the single-submit path.")
     return True
@@ -418,20 +468,41 @@ def main() -> int:
     append_history("worker_started")
     log("povo2.0 worker started.")
     while running:
+        sleep_seconds = float(LOOP_SECONDS)
         try:
             state = normalize_due_precision(load_state())
+            due = parse_dt(state.get("next_due_at"))
+            remaining = None if due is None else (due - now_jst()).total_seconds()
+            in_prepare_window = (
+                due is not None
+                and remaining is not None
+                and 0 < remaining <= PRE_DUE_PREPARE_SECONDS
+                and not state.get("paused")
+                and state.get("phase") not in {"submitting", "unknown"}
+            )
             auth_ok = refresh_session(
+                force=in_prepare_window,
                 extra_runtime={
                     "worker_running": True,
                     "worker_error": None,
                     "scheduler_paused": bool(state.get("paused")),
                     "next_due_at": state.get("next_due_at"),
-                }
+                },
             )
-            if auth_ok and due_now(state) and not state.get("paused"):
+            if in_prepare_window and auth_ok and due is not None:
+                if sleep_until_due(due):
+                    latest = normalize_due_precision(load_state())
+                    if due_now(latest) and not latest.get("paused"):
+                        result = redeem_once()
+                        if result == 2:
+                            time.sleep(AUTH_RETRY_SECONDS)
+                    state = normalize_due_precision(load_state())
+            elif auth_ok and due_now(state) and not state.get("paused"):
                 result = redeem_once()
                 if result == 2:
                     time.sleep(AUTH_RETRY_SECONDS)
+                state = normalize_due_precision(load_state())
+            sleep_seconds = next_loop_sleep_seconds(state)
         except Exception as error:
             save_runtime(
                 {
@@ -441,10 +512,12 @@ def main() -> int:
             )
             append_history("worker_error", error_type=type(error).__name__)
             log(f"Worker loop error type: {type(error).__name__}")
-        for _ in range(LOOP_SECONDS):
-            if not running:
+        deadline = time.monotonic() + sleep_seconds
+        while running:
+            left = deadline - time.monotonic()
+            if left <= 0:
                 break
-            time.sleep(1)
+            time.sleep(min(left, 1.0))
 
     save_runtime({"worker_running": False, "worker_stopped_at": iso()})
     append_history("worker_stopped")

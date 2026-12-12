@@ -6,34 +6,26 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-import json
-import os
-import re
-from datetime import datetime
+import sys
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-JST = ZoneInfo("Asia/Tokyo")
-
-
-def _secret(name: str) -> str:
-    value = os.environ.get(name, "")
-    if not value:
-        raise ValueError(f"Required GitHub Secret is missing: {name}")
-    return value
+from povo_common import (
+    atomic_json,
+    atomic_write_bytes,
+    iso_minute,
+    parse_future_due,
+    require_env,
+    validate_promo_code,
+)
 
 
 def _decode_secret(name: str) -> bytes:
     try:
-        return base64.b64decode(_secret(name), validate=True)
+        return base64.b64decode(require_env(name), validate=True)
     except (binascii.Error, ValueError) as error:
         raise ValueError(f"{name} is not valid standard base64.") from error
-
-
-def _write_private(path: Path, value: bytes) -> None:
-    path.write_bytes(value)
-    path.chmod(0o600)
 
 
 def main() -> int:
@@ -42,38 +34,27 @@ def main() -> int:
     parser.add_argument("--next-due-at", required=True)
     args = parser.parse_args()
 
-    due = datetime.fromisoformat(args.next_due_at)
-    if due.tzinfo is None:
-        due = due.replace(tzinfo=JST)
-    due = due.astimezone(JST)
-    if due <= datetime.now(JST):
-        raise ValueError("next_due_at must be in the future.")
-
-    code = _secret("POVO_PROMO_CODE")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}", code):
-        raise ValueError("POVO_PROMO_CODE has an unsupported format.")
+    due = parse_future_due(args.next_due_at)
+    code = validate_promo_code(require_env("POVO_PROMO_CODE"))
 
     args.data_dir.mkdir(parents=True, exist_ok=True)
     args.data_dir.chmod(0o700)
-    _write_private(args.data_dir / "credentials.xml", _decode_secret("POVO_CREDENTIALS_B64"))
-    _write_private(args.data_dir / "device.xml", _decode_secret("POVO_DEVICE_B64"))
-    _write_private(args.data_dir / "code", (code + "\n").encode("utf-8"))
+    atomic_write_bytes(
+        args.data_dir / "credentials.xml", _decode_secret("POVO_CREDENTIALS_B64")
+    )
+    atomic_write_bytes(args.data_dir / "device.xml", _decode_secret("POVO_DEVICE_B64"))
+    atomic_write_bytes(args.data_dir / "code", (code + "\n").encode("utf-8"))
     state = {
         "version": 2,
         "phase": "scheduled",
         "paused": False,
-        "next_due_at": due.replace(second=0, microsecond=0).isoformat(
-            timespec="minutes"
-        ),
+        "next_due_at": iso_minute(due),
         "last_success_at": None,
         "last_attempt_at": None,
         "last_result": "github_session_imported",
         "last_message": "Authorized session imported into an encrypted GitHub bundle.",
     }
-    _write_private(
-        args.data_dir / "state.json",
-        (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-    )
+    atomic_json(args.data_dir / "state.json", state)
     print("Private session files prepared without printing secrets.")
     return 0
 

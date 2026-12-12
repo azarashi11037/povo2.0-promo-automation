@@ -25,9 +25,7 @@ def _jwt(exp_offset: int = 3600) -> str:
     header = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
     payload = (
         base64.urlsafe_b64encode(
-            json.dumps(
-                {"external_id": "user-99", "exp": int(time.time()) + exp_offset}
-            ).encode()
+            json.dumps({"external_id": "user-99", "exp": int(time.time()) + exp_offset}).encode()
         )
         .decode()
         .rstrip("=")
@@ -41,9 +39,9 @@ class WebDashboardTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.password = "dashboard-strong-pass-123"
         self._write_auth("admin", self.password, iterations=5_000)
-        self.auth_header = "Basic " + base64.b64encode(
-            f"admin:{self.password}".encode()
-        ).decode("ascii")
+        self.auth_header = "Basic " + base64.b64encode(f"admin:{self.password}".encode()).decode(
+            "ascii"
+        )
         povo_common.atomic_json(
             self.root / "state.json",
             {
@@ -174,9 +172,7 @@ class WebDashboardTests(unittest.TestCase):
             self.assertTrue(state["paused"])
 
             # POST /api/schedule stores minute precision
-            future_str = (povo_common.now_jst() + timedelta(days=2)).strftime(
-                "%Y-%m-%dT%H:%M"
-            )
+            future_str = (povo_common.now_jst() + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
             req = urllib.request.Request(
                 f"{base}/api/schedule",
                 data=json.dumps({"value": future_str}).encode(),

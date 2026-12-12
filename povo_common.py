@@ -34,11 +34,7 @@ def iso(value: datetime | None = None) -> str:
 
 
 def iso_minute(value: datetime) -> str:
-    return (
-        value.astimezone(JST)
-        .replace(second=0, microsecond=0)
-        .isoformat(timespec="minutes")
-    )
+    return value.astimezone(JST).replace(second=0, microsecond=0).isoformat(timespec="minutes")
 
 
 def parse_dt(value: str | None) -> datetime | None:
@@ -96,9 +92,7 @@ def atomic_json(
     sort_keys: bool = False,
     indent: int | None = 2,
 ) -> None:
-    serialized = json.dumps(
-        value, ensure_ascii=False, indent=indent, sort_keys=sort_keys
-    ) + "\n"
+    serialized = json.dumps(value, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n"
     atomic_write_bytes(path, serialized.encode("utf-8"))
 
 
@@ -203,9 +197,7 @@ def http_json_request(
         method=method,
     )
     try:
-        with urllib.request.urlopen(
-            request, timeout=timeout, context=ssl_context()
-        ) as response:
+        with urllib.request.urlopen(request, timeout=timeout, context=ssl_context()) as response:
             payload = response.read()
             decoded: Any = json.loads(payload) if payload else {}
             return int(response.status), decoded if isinstance(decoded, dict) else {}

@@ -37,9 +37,7 @@ def _b64decode(value: str) -> bytes:
 def _derive_key(passphrase: str, salt: bytes) -> bytes:
     if len(passphrase) < 20:
         raise ValueError("POVO_BUNDLE_KEY must contain at least 20 characters.")
-    return Scrypt(salt=salt, length=32, n=2**15, r=8, p=1).derive(
-        passphrase.encode("utf-8")
-    )
+    return Scrypt(salt=salt, length=32, n=2**15, r=8, p=1).derive(passphrase.encode("utf-8"))
 
 
 def seal_json(
@@ -53,9 +51,9 @@ def seal_json(
     """Encrypt a JSON-serializable object into an authenticated AES-256-GCM envelope."""
     salt = os.urandom(16)
     nonce = os.urandom(12)
-    plaintext = json.dumps(
-        payload, sort_keys=sort_payload_keys, separators=(",", ":")
-    ).encode("utf-8")
+    plaintext = json.dumps(payload, sort_keys=sort_payload_keys, separators=(",", ":")).encode(
+        "utf-8"
+    )
     ciphertext = AESGCM(_derive_key(passphrase, salt)).encrypt(nonce, plaintext, aad)
     envelope = {
         "version": VERSION,
@@ -112,11 +110,7 @@ def pack(data_dir: Path, output: Path, passphrase: str) -> None:
 def unpack(bundle: Path, data_dir: Path, passphrase: str) -> None:
     payload = open_json(bundle, passphrase, aad=AAD, label="session bundle")
     files = payload.get("files")
-    if (
-        payload.get("version") != VERSION
-        or not isinstance(files, dict)
-        or set(files) != set(FILES)
-    ):
+    if payload.get("version") != VERSION or not isinstance(files, dict) or set(files) != set(FILES):
         raise ValueError("Session bundle contents are incomplete or unexpected.")
     data_dir.mkdir(parents=True, exist_ok=True)
     data_dir.chmod(0o700)

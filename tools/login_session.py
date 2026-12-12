@@ -34,9 +34,7 @@ _CHALLENGE_KEYS = frozenset({"email", "device_id", "auth_id", "created_at"})
 
 
 def encrypt_challenge(challenge: dict[str, Any], output: Path, key: str) -> None:
-    seal_json(
-        challenge, output, key, aad=LOGIN_AAD, sort_payload_keys=False
-    )
+    seal_json(challenge, output, key, aad=LOGIN_AAD, sort_payload_keys=False)
 
 
 def decrypt_challenge(path: Path, key: str) -> dict[str, Any]:
@@ -187,8 +185,7 @@ def finish_login(
         "last_attempt_at": None,
         "last_result": "github_email_login",
         "last_message": (
-            "Authorized email OTP login stored; awaiting the explicitly confirmed "
-            "first redemption."
+            "Authorized email OTP login stored; awaiting the explicitly confirmed first redemption."
             if due is None
             else "Authorized email OTP login stored with an imported schedule."
         ),

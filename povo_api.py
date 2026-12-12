@@ -52,9 +52,7 @@ SAFE_DIAGNOSTIC_FIELDS: frozenset[str] = frozenset(
 SAFE_DIAGNOSTIC_CONTAINERS: frozenset[str] = frozenset(
     {"result", "error", "errors", "detail", "details"}
 )
-SAFE_DIAGNOSTIC_KEYS: frozenset[str] = (
-    SAFE_DIAGNOSTIC_FIELDS | SAFE_DIAGNOSTIC_CONTAINERS
-)
+SAFE_DIAGNOSTIC_KEYS: frozenset[str] = SAFE_DIAGNOSTIC_FIELDS | SAFE_DIAGNOSTIC_CONTAINERS
 
 _PBKDF2_ITERATIONS = 10_000
 _CREDENTIALS_CACHE_MAX = 8
@@ -123,16 +121,8 @@ def _decrypt(password: str, blob: bytes) -> bytes:
 def _encrypt(password: str, plaintext: bytes) -> bytes:
     salt = os.urandom(8)
     iv = os.urandom(12)
-    ciphertext = AESGCM(_derive_android_key(password, salt)).encrypt(
-        iv, plaintext, None
-    )
-    return (
-        struct.pack(">I", len(salt))
-        + salt
-        + struct.pack(">I", len(iv))
-        + iv
-        + ciphertext
-    )
+    ciphertext = AESGCM(_derive_android_key(password, salt)).encrypt(iv, plaintext, None)
+    return struct.pack(">I", len(salt)) + salt + struct.pack(">I", len(iv)) + iv + ciphertext
 
 
 def _xml_values(path: Path) -> dict[str, str]:
@@ -170,9 +160,7 @@ def _stored_session(
         raise ValueError("session is not a three-part JWT")
     _jwt_claims(token)
     derived_password = password or hashlib.sha256(device_id.encode()).hexdigest()
-    encrypted_payload = base64.b64encode(
-        _encrypt(derived_password, parts[1].encode())
-    ).decode()
+    encrypted_payload = base64.b64encode(_encrypt(derived_password, parts[1].encode())).decode()
     inner = f"{parts[0]}.{encrypted_payload}.{parts[2]}"
     return (
         base64.b64encode(_encrypt(derived_password, inner.encode())).decode()
@@ -203,10 +191,7 @@ def _cache_get(key: _CacheKey) -> Credentials | None:
 
 def _cache_store(key: _CacheKey, creds: Credentials) -> None:
     with _CREDENTIALS_CACHE_LOCK:
-        if (
-            len(_CREDENTIALS_CACHE) >= _CREDENTIALS_CACHE_MAX
-            and key not in _CREDENTIALS_CACHE
-        ):
+        if len(_CREDENTIALS_CACHE) >= _CREDENTIALS_CACHE_MAX and key not in _CREDENTIALS_CACHE:
             _CREDENTIALS_CACHE.pop(next(iter(_CREDENTIALS_CACHE)))
         _CREDENTIALS_CACHE[key] = creds
 
@@ -249,9 +234,7 @@ class Credentials:
         migration_enabled = values.get("session_key_migration_status") == "true"
         stored = values["session_key"]
         outer = (
-            _decrypt(password, base64.b64decode(stored)).decode()
-            if migration_enabled
-            else stored
+            _decrypt(password, base64.b64decode(stored)).decode() if migration_enabled else stored
         )
         parts = outer.split(".")
         if len(parts) != 3:
@@ -289,9 +272,7 @@ class Credentials:
 
         credentials_root = ET.Element("map")
         session = ET.SubElement(credentials_root, "string", {"name": "session_key"})
-        session.text = _stored_session(
-            device_id, token, migration_enabled, password=password
-        )
+        session.text = _stored_session(device_id, token, migration_enabled, password=password)
         ET.SubElement(
             credentials_root,
             "boolean",
@@ -434,9 +415,7 @@ def main() -> int:
     credentials = Credentials.load(args.credentials, args.device)
     client = PovoClient(credentials)
     if args.command == "inspect":
-        expiry = int(
-            credentials.claims.get("expiry_time", credentials.claims.get("exp", 0)) or 0
-        )
+        expiry = int(credentials.claims.get("expiry_time", credentials.claims.get("exp", 0)) or 0)
         print(
             json.dumps(
                 {

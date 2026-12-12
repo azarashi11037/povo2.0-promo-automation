@@ -39,9 +39,7 @@ def main() -> int:
 
     args.data_dir.mkdir(parents=True, exist_ok=True)
     args.data_dir.chmod(0o700)
-    atomic_write_bytes(
-        args.data_dir / "credentials.xml", _decode_secret("POVO_CREDENTIALS_B64")
-    )
+    atomic_write_bytes(args.data_dir / "credentials.xml", _decode_secret("POVO_CREDENTIALS_B64"))
     atomic_write_bytes(args.data_dir / "device.xml", _decode_secret("POVO_DEVICE_B64"))
     atomic_write_bytes(args.data_dir / "code", (code + "\n").encode("utf-8"))
     state = {

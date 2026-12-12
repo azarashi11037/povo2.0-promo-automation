@@ -36,9 +36,7 @@ def main() -> int:
     data_dir.chmod(0o700)
     protected = [data_dir / "web_auth.json", data_dir / "code", data_dir / "state.json"]
     if not args.force and any(path.exists() for path in protected):
-        raise SystemExit(
-            "Refusing to overwrite existing data; use --force if intentional."
-        )
+        raise SystemExit("Refusing to overwrite existing data; use --force if intentional.")
 
     username = input("Dashboard username: ").strip()
     if not _USERNAME_RE.fullmatch(username):
@@ -83,9 +81,7 @@ def main() -> int:
     atomic_json(data_dir / "state.json", state)
     atomic_write_bytes(data_dir / "history.jsonl", b"")
     print(f"Initialized {data_dir} without printing secrets.")
-    print(
-        "Add authorized credentials.xml and device.xml, then keep all files mode 0600."
-    )
+    print("Add authorized credentials.xml and device.xml, then keep all files mode 0600.")
     return 0
 
 

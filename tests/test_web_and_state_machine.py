@@ -334,6 +334,57 @@ class WorkerStateMachineTests(unittest.TestCase):
         self.assertTrue(runtime["worker_running"])
         self.assertTrue(runtime["auth_ok"])
 
+    def test_redeem_skips_redundant_refresh_when_freshly_prepared(self) -> None:
+        now_epoch = int(time.time())
+        povo_worker.save_runtime(
+            {
+                "auth_ok": True,
+                "last_refresh_attempt_epoch": now_epoch - 5,
+                "token_expires_at_epoch": now_epoch + 1800,
+            }
+        )
+        mock_client = MagicMock()
+        mock_client.credentials.expiry = now_epoch + 1800
+        mock_client.redeem.return_value = (
+            200,
+            {"codeValid": True, "_safe_diagnostic": {"success": True}},
+        )
+        with (
+            patch.dict(os.environ, {"POVO_ENABLE_REDEMPTION": "1"}),
+            patch.object(povo_worker, "safe_client", return_value=mock_client),
+        ):
+            self.assertEqual(povo_worker.redeem_once(), 0)
+        mock_client.refresh.assert_not_called()
+        mock_client.redeem.assert_called_once_with("VALID_PROMO_1")
+
+    def test_next_loop_sleep_clamps_to_prepare_window(self) -> None:
+        soon = povo_common.now_jst() + timedelta(seconds=27)
+        sleep_s = povo_worker.next_loop_sleep_seconds(
+            {"paused": False, "phase": "scheduled", "next_due_at": soon.isoformat()}
+        )
+        self.assertGreater(sleep_s, 5.0)
+        self.assertLessEqual(sleep_s, 8.0)
+
+        inside = povo_common.now_jst() + timedelta(seconds=10)
+        self.assertEqual(
+            povo_worker.next_loop_sleep_seconds(
+                {"paused": False, "phase": "scheduled", "next_due_at": inside.isoformat()}
+            ),
+            0.0,
+        )
+
+    def test_sleep_until_due_wakes_promptly_and_honors_stop(self) -> None:
+        target = povo_common.now_jst() + timedelta(milliseconds=60)
+        t0 = time.monotonic()
+        self.assertTrue(povo_worker.sleep_until_due(target))
+        elapsed = time.monotonic() - t0
+        self.assertGreaterEqual(elapsed, 0.04)
+        self.assertLess(elapsed, 0.5)
+
+        with patch.object(povo_worker, "running", False):
+            far = povo_common.now_jst() + timedelta(seconds=60)
+            self.assertFalse(povo_worker.sleep_until_due(far))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,96 +2,73 @@
 
 <a id="zh-hans"></a>
 
-# povo2.0 promo automation（实验性）
+# povo2.0 promo automation
 
 [简体中文](#zh-hans) | [繁體中文](#zh-hant) | [日本語](#ja) | [English](#en)
 
-一个非官方、自托管的 povo2.0 promo code 定时执行器。支持通过 GitHub Actions 完成邮箱验证码登录、加密保存会话并按计划执行，也可以部署为带局域网管理面板的 Docker 服务。
+自托管的 povo2.0 promo code 定时兑换工具。支持通过 GitHub Actions 完成邮箱验证码登录、AES-256-GCM 加密保存会话并按计划执行，也可以作为带局域网管理面板的 Docker 服务长期运行。
 
-本仓库定位为公开源码与部署模板，不承载维护者正在使用的账户状态。每个使用者应在自己的独立运行仓库中保存加密的 `state/session.enc` 和 Repository Secret，从而让源码维护与实际账户运行相互隔离。
+> [!NOTE]
+> 非官方自托管工具，基于 povo2.0 移动端接口实现，与 povo2.0/KDDI 无关；接口可能随 App 更新变化，请自行备份并评估风险。本仓库作为源码与部署模板，实际运行的加密状态 `state/session.enc` 与 Secrets 建议保存在独立私有仓库中。
 
-> [!WARNING]
-> 本项目使用未公开、可能随 povo2.0 App 更新而变化的接口，不受 povo2.0/KDDI 支持或认可。请只操作本人有权管理的账户，并自行确认适用条款。项目不绕过验证码、TLS 校验、Root 限制或访问控制。
+## 主要功能
 
-## 用户需要提供什么
-
-GitHub Actions 推荐模式只需要用户提供：
-
-1. povo2.0 登录邮箱；
-2. 邮件收到的最新 6 位验证码；
-3. 可重复使用的 promo code。
-
-这些内容不是填在同一个公开表单中。为了避免邮箱、验证码和兑换码出现在 Actions 历史里，它们必须通过 GitHub Repository Secrets 分两步保存。初始化完成后，可以删除邮箱、验证码和兑换码 Secret，只长期保留加密钥匙 `POVO_BUNDLE_KEY`。
-
-## 已实现
-
-- 无需常驻 Android 虚拟机的两阶段邮箱验证码登录；
-- AES-256-GCM 加密的会话、设备、兑换码和调度状态；
-- GitHub-hosted runner 中临时解密，任务结束后销毁明文；
-- 定期刷新会话，仅在到期后最多提交一次；
-- 结果不明确时进入 `unknown` 并停止自动重试；
-- 白名单式脱敏日志，不输出令牌、设备 ID、用户 ID 或兑换码；
-- 备用的 Android 会话文件导入方式；
-- Docker Worker 与默认仅绑定 `127.0.0.1` 的管理面板；
-- CI 中的语法检查、单元测试、Compose 校验和 Docker 构建。
+- **两阶段邮箱 OTP 登录**：无需常驻 Android 虚拟机，直接在 GitHub Actions 完成登录；
+- **端到端加密状态**：会话、设备信息、兑换码与排程均以 AES-256-GCM（scrypt 派生密钥）加密保存，明文仅存在于临时运行环境；
+- **单次提交与防重机制**：定期刷新短期会话，到达目标分钟后最多提交一次；状态无法确认时进入 `unknown` 并暂停自动重试；
+- **脱敏日志**：日志仅输出白名单状态字段，不打印令牌、设备 ID、用户 ID 或兑换码；
+- **双部署模式**：支持 GitHub Actions 定时运行，也支持 Docker Worker + 局域网 Web 管理面板（默认绑定 `127.0.0.1`）；
+- **质量保障**：CI 自动执行 `ruff`、`mypy --strict`、单元测试、Compose 校验与 Docker 镜像构建。
 
 ## GitHub Actions 快速开始
 
-1. Fork 本仓库。
-2. 在 **Settings → Actions → General → Workflow permissions** 中允许 Actions 读写仓库内容。
-3. 在 **Settings → Secrets and variables → Actions** 中建立：
-   - `POVO_BUNDLE_KEY`：至少 20 字符，建议随机生成；
-   - `POVO_LOGIN_EMAIL`：本人的 povo2.0 登录邮箱。
+只需准备 povo2.0 登录邮箱、最新 6 位邮件验证码与可复用 promo code，通过 Repository Secrets 分两步完成初始化：
+
+1. 使用本仓库模板创建或 Fork 你自己的仓库（推荐设为 **Private**）。
+2. 在 **Settings → Actions → General → Workflow permissions** 开启 **Read and write permissions**。
+3. 在 **Settings → Secrets and variables → Actions** 新增：
+   - `POVO_BUNDLE_KEY`：至少 20 字符的随机密钥（长期保留）；
+   - `POVO_LOGIN_EMAIL`：povo2.0 登录邮箱。
 4. 运行 **Start povo2.0 email login**，等待验证码邮件。
-5. 立即建立：
-   - `POVO_LOGIN_OTP`：最新邮件中的 6 位验证码；
+5. 新增：
+   - `POVO_LOGIN_OTP`：邮件中的最新 6 位验证码；
    - `POVO_PROMO_CODE`：promo code。
-6. 在 15 分钟内运行 **Finish povo2.0 login and redeem once**。运行此工作流即表示明确确认首次兑换；确认成功后，系统自动将下一次时间设为成功时刻加 7 天 1 分钟，无需手动填写日期。
-7. 确认仓库出现 `state/session.enc` 后，删除 `POVO_LOGIN_EMAIL`、`POVO_LOGIN_OTP` 和 `POVO_PROMO_CODE`，只保留 `POVO_BUNDLE_KEY`。
+6. 在 15 分钟内运行 **Finish povo2.0 login and redeem once** 完成登录与首次兑换；成功后系统会自动将下次兑换设为「成功时刻 + 7 天 1 分钟」。
+7. 确认 `state/session.enc` 生成后，删除 `POVO_LOGIN_EMAIL`、`POVO_LOGIN_OTP` 和 `POVO_PROMO_CODE`，仅保留 `POVO_BUNDLE_KEY`。
 
-当前登录/账户检查接口没有已验证可靠的 promo 到期字段。JWT 的过期时间只是短期登录令牌期限，不能当作套餐到期时间。因此推荐流程以首次兑换确认成功的时刻自动起算，而不会猜测或误读到期时间。
-
-之后 **povo2.0 session keeper** 每小时在非整点检查一次。只有加密的下次目标进入 65 分钟窗口时才刷新会话并留在 Runner 内等待，到目标分钟后最多提交一次；其余检查不访问 povo API，也不提交文件。GitHub cron 仍可能延迟或丢弃任务，不能保证秒级执行。完整说明见 [GitHub Actions 使用说明](docs/GITHUB_ACTIONS.md)。
+此后 **povo2.0 session keeper** 每小时检查一次，仅当距离目标时间不足 65 分钟时才刷新会话并等待至目标分钟提交，其余时间直接跳过。详细步骤与 Android 会话导入方式见 [GitHub Actions 使用说明](docs/GITHUB_ACTIONS.md)。
 
 ## Docker 自托管
 
-Docker 模式适合希望在自己服务器上运行 Worker 和局域网 WebUI 的用户。它需要已经合法取得、与本人账户匹配的 `credentials.xml` 和 `device.xml`。
+适合在个人服务器或 NAS 上常驻运行 Worker 与局域网管理面板：
 
 ```bash
 cp .env.example .env
 python3 tools/init_data.py --data-dir ./data
-cp /your/authorized/path/credentials.xml ./data/credentials.xml
-cp /your/authorized/path/device.xml ./data/device.xml
+cp /path/to/credentials.xml ./data/credentials.xml
+cp /path/to/device.xml ./data/device.xml
 chmod 600 ./data/*
 docker compose up -d --build
 ```
 
-打开 `http://127.0.0.1:17820/`，先执行只读认证检查。默认 `POVO_ENABLE_REDEMPTION=0`；确认会话和时间无误后，才在 `.env` 中改为：
+打开 `http://127.0.0.1:17820/` 执行一次认证检查确认状态正常，随后在 `.env` 中启用自动兑换：
 
 ```dotenv
 POVO_ENABLE_REDEMPTION=1
 ```
 
-## 安全边界
+## 注意事项与已知限制
 
-- 不要在 Issue、Pull Request、工作流普通输入、日志或截图中提交认证信息。
-- 不要把 `.env`、`data/`、XML、兑换码或解密后的状态加入 Git。
-- Dashboard 只应绑定回环地址或可信内网；公网访问必须加认证 HTTPS 反向代理。
-- 一次提交结果无法确认时，不要连续重跑。
-- 详细要求见 [SECURITY.md](SECURITY.md)。
+- 登录后接口不提供可靠的 promo 到期时间（JWT `exp` 仅代表短期登录令牌），排程以实际兑换成功时刻 + 7 天 1 分钟为准；
+- 账户同时存在多个 add-on 时可能触发 `MULTIPLE_ADDONS_FOUND`（暂未自动处理）；
+- GitHub Actions 定时任务可能存在排队延迟，追求准时与长期稳定建议使用 Docker 常驻模式；
+- 请勿将 `.env`、`data/`、`*.xml`、明文状态或兑换码提交至 Git；更多安全细节见 [SECURITY.md](SECURITY.md)。
 
-## 已知限制
-
-- 接口未公开，App 更新后可能失效；
-- 账户同时存在多个 add-on 时可能返回 `MULTIPLE_ADDONS_FOUND`，目前尚未解决；
-- GitHub 定时任务可能排队或延迟；
-- 当前无法在登录后可靠读取现有 promo 的到期时间；
-- GitHub 两阶段工作流仍需要用户在 15 分钟内手动提供邮件验证码；
-- 本项目不能视为生产级或运营商官方工具。
-
-## 测试
+## 开发与测试
 
 ```bash
+ruff check .
+mypy
 python3 -m unittest discover -s tests -v
 docker compose config
 docker compose build
@@ -99,305 +76,260 @@ docker compose build
 
 ## 贡献者
 
-项目贡献记录见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。[@codex](https://github.com/codex) 作为 OpenAI 的 AI 编程助手参与了架构、实现、测试、安全检查和多语言文档，但不是人工维护者。
+完整记录见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。由 [@azarashi11037](https://github.com/azarashi11037) 维护，开发过程中借助了 [@codex](https://github.com/codex) 与 **Google Antigravity (AGY)** 的 AI 协作。
 
-## 开源协议与免责声明
+## 开源协议
 
-本项目采用 [MIT License](LICENSE)。接口、字段和业务规则可能变化；错误使用可能造成会话失效、重复提交或账户限制。项目作者不提供任何明示或暗示担保，使用者自行承担风险。
+[MIT License](LICENSE)
 
 ---
 
 <a id="zh-hant"></a>
 
-# povo2.0 promo automation（實驗性）
+# povo2.0 promo automation
 
 [简体中文](#zh-hans) | [繁體中文](#zh-hant) | [日本語](#ja) | [English](#en)
 
-一個非官方、自行託管的 povo2.0 promo code 定時執行器。它可透過 GitHub Actions 完成電子郵件驗證碼登入、加密保存工作階段並依排程執行，也可部署成附有區域網路管理面板的 Docker 服務。
+自行託管的 povo2.0 promo code 定時兌換工具。支援透過 GitHub Actions 完成電子郵件驗證碼登入、以 AES-256-GCM 加密保存工作階段並依排程執行，也可作為附帶區域網路管理面板的 Docker 服務長期運行。
 
-本倉庫定位為公開原始碼與部署範本，不承載維護者正在使用的帳戶狀態。每位使用者應在自己的獨立執行倉庫中保存加密的 `state/session.enc` 與 Repository Secret，讓原始碼維護和實際帳戶執行彼此隔離。
+> [!NOTE]
+> 非官方自行託管工具，基於 povo2.0 行動端介面實作，與 povo2.0/KDDI 無關；介面可能隨 App 更新而變動，請自行備份並評估風險。本倉庫作為原始碼與部署範本，實際運行的加密狀態 `state/session.enc` 與 Secrets 建議保存在獨立私有倉庫中。
 
-> [!WARNING]
-> 本專案使用未公開、可能隨 povo2.0 App 更新而改變的介面，不受 povo2.0/KDDI 支援或認可。請只操作本人有權管理的帳戶，並自行確認適用條款。本專案不繞過驗證碼、TLS 驗證、Root 限制或存取控制。
+## 主要功能
 
-## 使用者需要提供什麼
-
-GitHub Actions 推薦模式只需要使用者提供：
-
-1. povo2.0 登入電子郵件；
-2. 郵件中最新的 6 位驗證碼；
-3. 可重複使用的 promo code。
-
-這些資料不會填入同一個公開表單。為避免電子郵件、驗證碼與兌換碼出現在 Actions 歷史中，必須透過 GitHub Repository Secrets 分兩個階段保存。初始化完成後，可刪除電子郵件、驗證碼及兌換碼 Secret，只長期保留加密金鑰 `POVO_BUNDLE_KEY`。
-
-## 已實作
-
-- 不需常駐 Android 虛擬機的兩階段電子郵件驗證碼登入；
-- 以 AES-256-GCM 加密工作階段、裝置、兌換碼與排程狀態；
-- 只在 GitHub-hosted runner 中暫時解密，工作結束後銷毀明文；
-- 定期更新工作階段，只在到期後最多提交一次；
-- 結果不明確時進入 `unknown` 並停止自動重試；
-- 白名單式脫敏日誌，不輸出權杖、裝置 ID、使用者 ID 或兌換碼；
-- 可選擇匯入既有 Android 工作階段檔案；
-- Docker Worker 與預設只綁定 `127.0.0.1` 的管理面板；
-- CI 語法檢查、單元測試、Compose 驗證與 Docker 建置。
+- **兩階段電子郵件 OTP 登入**：不需常駐 Android 虛擬機，直接在 GitHub Actions 完成登入；
+- **端對端加密狀態**：工作階段、裝置資訊、兌換碼與排程皆以 AES-256-GCM（scrypt 衍生金鑰）加密保存，明文僅存在於臨時執行環境；
+- **單次提交與防重機制**：定期刷新短期工作階段，到達目標分鐘後最多提交一次；結果不明確時進入 `unknown` 並停止自動重試；
+- **脫敏日誌**：日誌僅輸出白名單狀態欄位，不印出權杖、裝置 ID、使用者 ID 或兌換碼；
+- **雙部署模式**：支援 GitHub Actions 定時執行，也支援 Docker Worker + 區域網路 Web 管理面板（預設綁定 `127.0.0.1`）；
+- **品質保障**：CI 自動執行 `ruff`、`mypy --strict`、單元測試、Compose 驗證與 Docker 映像建置。
 
 ## GitHub Actions 快速開始
 
-1. Fork 本倉庫。
-2. 到 **Settings → Actions → General → Workflow permissions**，允許 Actions 讀寫倉庫內容。
-3. 到 **Settings → Secrets and variables → Actions** 建立：
-   - `POVO_BUNDLE_KEY`：至少 20 個字元，建議隨機產生；
-   - `POVO_LOGIN_EMAIL`：本人的 povo2.0 登入電子郵件。
+只需準備 povo2.0 登入電子郵件、最新 6 位郵件驗證碼與可重複使用的 promo code，透過 Repository Secrets 分兩步驟完成初始化：
+
+1. 使用本倉庫範本建立或 Fork 自己的倉庫（建議設為 **Private**）。
+2. 在 **Settings → Actions → General → Workflow permissions** 開啟 **Read and write permissions**。
+3. 在 **Settings → Secrets and variables → Actions** 新增：
+   - `POVO_BUNDLE_KEY`：至少 20 字元的隨機金鑰（長期保留）；
+   - `POVO_LOGIN_EMAIL`：povo2.0 登入電子郵件。
 4. 執行 **Start povo2.0 email login**，等待驗證碼郵件。
-5. 立即建立：
-   - `POVO_LOGIN_OTP`：最新郵件中的 6 位驗證碼；
+5. 新增：
+   - `POVO_LOGIN_OTP`：郵件中最新的 6 位驗證碼；
    - `POVO_PROMO_CODE`：promo code。
-6. 在 15 分鐘內執行 **Finish povo2.0 login and redeem once**。執行此工作流程即表示明確確認首次兌換；確認成功後，系統會自動將下一次時間設為成功時刻加 7 天 1 分鐘，不需手動輸入日期。
-7. 確認倉庫出現 `state/session.enc` 後，刪除 `POVO_LOGIN_EMAIL`、`POVO_LOGIN_OTP` 與 `POVO_PROMO_CODE`，只保留 `POVO_BUNDLE_KEY`。
+6. 在 15 分鐘內執行 **Finish povo2.0 login and redeem once** 完成登入與首次兌換；成功後系統會自動將下次兌換設為「成功時刻 + 7 天 1 分鐘」。
+7. 確認 `state/session.enc` 產生後，刪除 `POVO_LOGIN_EMAIL`、`POVO_LOGIN_OTP` 與 `POVO_PROMO_CODE`，只保留 `POVO_BUNDLE_KEY`。
 
-目前登入／帳戶檢查介面沒有經驗證且可靠的 promo 到期欄位。JWT 的到期時間只是短期登入權杖期限，不能視為方案到期時間。因此建議流程以首次兌換確認成功的時刻自動起算，不會猜測或誤讀到期時間。
-
-之後 **povo2.0 session keeper** 每小時在非整點檢查一次。只有加密的下一次目標進入 65 分鐘視窗時才更新工作階段並留在 Runner 內等待，到目標分鐘後最多提交一次；其餘檢查不存取 povo API，也不提交檔案。GitHub cron 仍可能延遲或遺失任務，無法保證秒級準時。完整說明請參閱 [GitHub Actions 使用說明](docs/GITHUB_ACTIONS.zh-Hant.md)。
+之後 **povo2.0 session keeper** 每小時檢查一次，僅在距離目標時間不足 65 分鐘時才刷新工作階段並等待至目標分鐘提交，其餘時間直接跳過。完整步驟與 Android 工作階段匯入方式請見 [GitHub Actions 使用說明](docs/GITHUB_ACTIONS.zh-Hant.md)。
 
 ## Docker 自行託管
 
-Docker 模式適合希望在自己的伺服器執行 Worker 與區域網路 WebUI 的使用者。使用前必須已合法取得與本人帳戶相符的 `credentials.xml` 和 `device.xml`。
+適合在個人伺服器或 NAS 上常駐運行 Worker 與區域網路管理面板：
 
 ```bash
 cp .env.example .env
 python3 tools/init_data.py --data-dir ./data
-cp /your/authorized/path/credentials.xml ./data/credentials.xml
-cp /your/authorized/path/device.xml ./data/device.xml
+cp /path/to/credentials.xml ./data/credentials.xml
+cp /path/to/device.xml ./data/device.xml
 chmod 600 ./data/*
 docker compose up -d --build
 ```
 
-開啟 `http://127.0.0.1:17820/`，先執行唯讀驗證檢查。預設 `POVO_ENABLE_REDEMPTION=0`；確認工作階段及時間無誤後，才在 `.env` 改為：
+開啟 `http://127.0.0.1:17820/` 執行一次認證檢查確認狀態正常，接著在 `.env` 啟用自動兌換：
 
 ```dotenv
 POVO_ENABLE_REDEMPTION=1
 ```
 
-## 安全界線
+## 注意事項與已知限制
 
-- 不要在 Issue、Pull Request、一般工作流程輸入、日誌或截圖中提交驗證資料。
-- 不要把 `.env`、`data/`、XML、兌換碼或解密後的狀態加入 Git。
-- Dashboard 只應綁定回環位址或可信內網；若要從公網存取，必須使用具身分驗證的 HTTPS 反向代理。
-- 一次提交結果無法確認時，不要連續重新執行。
-- 詳細要求請參閱 [SECURITY.md](SECURITY.md)。
+- 登入後介面不提供可靠的 promo 到期時間（JWT `exp` 僅代表短期登入權杖），排程以實際兌換成功時刻 + 7 天 1 分鐘為準；
+- 帳戶同時存在多個 add-on 時可能觸發 `MULTIPLE_ADDONS_FOUND`（暫未自動處理）；
+- GitHub Actions 排程可能存在排隊延遲，追求準時與長期穩定建議使用 Docker 常駐模式；
+- 請勿將 `.env`、`data/`、`*.xml`、明文狀態或兌換碼提交至 Git；更多安全細節請見 [SECURITY.md](SECURITY.md)。
 
-## 已知限制
+## 開發與測試
 
-- 介面未公開，App 更新後可能失效；
-- 帳戶同時存在多個 add-on 時可能回傳 `MULTIPLE_ADDONS_FOUND`，目前尚未解決；
-- GitHub 排程可能排隊或延遲；
-- 目前無法在登入後可靠讀取既有 promo 的到期時間；
-- 兩階段登入仍需要使用者在 15 分鐘內手動提供郵件驗證碼；
-- 本專案不是生產級或電信業者官方工具。
+```bash
+ruff check .
+mypy
+python3 -m unittest discover -s tests -v
+docker compose config
+docker compose build
+```
 
 ## 貢獻者
 
-貢獻記錄請參閱 [CONTRIBUTORS.md](CONTRIBUTORS.md)。[@codex](https://github.com/codex) 以 OpenAI AI 程式設計助手身分參與架構、實作、測試、安全檢查與多語言文件，但不是人工維護者。
+完整記錄見 [CONTRIBUTORS.md](CONTRIBUTORS.md)。由 [@azarashi11037](https://github.com/azarashi11037) 維護，開發過程中借助了 [@codex](https://github.com/codex) 與 **Google Antigravity (AGY)** 的 AI 協作。
 
-## 授權與免責聲明
+## 授權條款
 
-本專案採用 [MIT License](LICENSE)。介面、欄位與業務規則可能變更；錯誤使用可能造成工作階段失效、重複提交或帳戶限制。專案作者不提供任何明示或暗示擔保，使用者自行承擔風險。
+[MIT License](LICENSE)
 
 ---
 
 <a id="ja"></a>
 
-# povo2.0 promo automation（実験的）
+# povo2.0 promo automation
 
 [简体中文](#zh-hans) | [繁體中文](#zh-hant) | [日本語](#ja) | [English](#en)
 
-povo2.0 の promo code を指定時刻に処理するための、非公式かつセルフホスト型のツールです。GitHub Actions でメール OTP ログイン、セッションの暗号化保存、スケジュール実行を行えるほか、LAN 管理画面付きの Docker サービスとしても利用できます。
+povo2.0 の promo code をスケジュール通りに自動適用するためのセルフホスト型ツールです。GitHub Actions でのメール OTP ログイン・AES-256-GCM 暗号化保存・定期実行に加え、LAN 管理画面付きの Docker サービスとしても常駐運用できます。
 
-このリポジトリは公開ソースおよびデプロイ用テンプレートとして管理し、メンテナーが実際に使用するアカウント状態は保存しません。各利用者は独立した実行リポジトリに暗号化済み `state/session.enc` と Repository Secret を保存し、ソース保守と実アカウント運用を分離してください。
+> [!NOTE]
+> povo2.0 モバイル向け非公開 API を利用する非公式ツールであり、povo2.0/KDDI とは無関係です。アプリ更新により動作が変わる可能性があるため、ご自身の判断と責任でご利用ください。本リポジトリはソースとテンプレート用です。実際の暗号化状態 `state/session.enc` と Secrets は独立したプライベートリポジトリで管理することを推奨します。
 
-> [!WARNING]
-> 本プロジェクトは非公開 API を使用しており、povo2.0/KDDI によるサポートまたは承認を受けていません。API はアプリ更新により変更される可能性があります。自分が管理権限を持つアカウントだけを使用し、適用される規約を自分で確認してください。OTP、TLS 検証、Root 制限、アクセス制御を回避する機能はありません。
+## 主な機能
 
-## 利用者が入力するもの
-
-推奨する GitHub Actions モードでは、次の情報だけを使用します。
-
-1. povo2.0 のログイン用メールアドレス
-2. 最新メールに記載された 6 桁の OTP
-3. 再利用可能な promo code
-
-これらを一つの公開フォームへまとめて入力する方式ではありません。メールアドレス、OTP、コードを Actions 履歴に残さないため、GitHub Repository Secrets を使って二段階で設定します。初期化後はメール、OTP、コードの Secret を削除し、長期保存するのは暗号化キー `POVO_BUNDLE_KEY` だけです。
-
-## 実装済みの機能
-
-- Android VM を常時起動しない二段階メール OTP ログイン
-- セッション、端末情報、コード、スケジュール状態の AES-256-GCM 暗号化
-- GitHub-hosted runner 内だけでの一時復号と、ジョブ終了時の平文破棄
-- 定期的なセッション更新と、期限到来後の最大 1 回だけの送信
-- 結果が不明な場合に `unknown` へ移行し、自動再試行を停止
-- トークン、端末 ID、ユーザー ID、コードを出力しない許可リスト方式のログ
-- 既存 Android セッションファイルを取り込む代替手段
-- Docker Worker と、既定で `127.0.0.1` のみにバインドする管理画面
-- CI による構文確認、単体テスト、Compose 検証、Docker ビルド
+- **2 段階メール OTP ログイン**：Android VM を常時起動せずに GitHub Actions 上でログインを完結
+- **エンドツーエンド暗号化**：セッション・端末情報・コード・スケジュールを AES-256-GCM（scrypt 鍵導出）で暗号化保存し、平文は一時実行環境のみに保持
+- **単一送信と重複防止**：短期セッションを定期更新し、予定時刻の到来後に最大 1 回のみ送信。結果不明時は `unknown` へ移行して自動再試行を停止
+- **許可リスト方式のログ**：トークン・端末 ID・ユーザー ID・コードを出力しない安全なログ設計
+- **2 つの運用モード**：GitHub Actions での定期実行、または Docker Worker + LAN 管理画面（既定は `127.0.0.1` バインド）
+- **品質チェック**：CI で `ruff`、`mypy --strict`、単体テスト、Compose 検証、Docker ビルドを自動実行
 
 ## GitHub Actions クイックスタート
 
-1. このリポジトリを Fork します。
-2. **Settings → Actions → General → Workflow permissions** で、Actions にリポジトリへの読み書きを許可します。
-3. **Settings → Secrets and variables → Actions** で次を作成します。
-   - `POVO_BUNDLE_KEY`：20 文字以上。ランダム生成を推奨します。
-   - `POVO_LOGIN_EMAIL`：自分の povo2.0 ログイン用メールアドレス。
+povo2.0 のログイン用メールアドレス、最新の 6 桁 OTP、再利用可能な promo code を用意し、Repository Secrets を使って 2 段階で初期化します。
+
+1. このテンプレートから自分のリポジトリを作成または Fork します（**Private** 推奨）。
+2. **Settings → Actions → General → Workflow permissions** で **Read and write permissions** を有効にします。
+3. **Settings → Secrets and variables → Actions** に次を追加します：
+   - `POVO_BUNDLE_KEY`：20 文字以上のランダムな暗号化キー（長期保管）
+   - `POVO_LOGIN_EMAIL`：povo2.0 ログイン用メールアドレス
 4. **Start povo2.0 email login** を実行し、OTP メールを待ちます。
-5. メール到着後、すぐに次を作成します。
-   - `POVO_LOGIN_OTP`：最新メールの 6 桁 OTP。
-   - `POVO_PROMO_CODE`：promo code。
-6. 15 分以内に **Finish povo2.0 login and redeem once** を実行します。この workflow の実行が初回交換の明示的な確認となり、成功時刻の 7 日 1 分後が次回時刻として自動設定されます。日時の手入力は不要です。
-7. `state/session.enc` が作成されたことを確認し、`POVO_LOGIN_EMAIL`、`POVO_LOGIN_OTP`、`POVO_PROMO_CODE` を削除します。`POVO_BUNDLE_KEY` は残します。
+5. メール受信後、次を追加します：
+   - `POVO_LOGIN_OTP`：最新メールの 6 桁 OTP
+   - `POVO_PROMO_CODE`：promo code
+6. 15 分以内に **Finish povo2.0 login and redeem once** を実行してログインと初回適用を完了します。成功時刻の 7 日 1 分後が次回予定として自動設定されます。
+7. `state/session.enc` が作成されたことを確認したら、`POVO_LOGIN_EMAIL`、`POVO_LOGIN_OTP`、`POVO_PROMO_CODE` を削除し、`POVO_BUNDLE_KEY` のみ残します。
 
-現在のログイン／アカウント確認 API には、検証済みで信頼できる promo の有効期限フィールドがありません。JWT の期限は短期ログイントークンの期限であり、プランの期限ではありません。そのため、推測した期限ではなく、確認済みの初回交換成功時刻を起点にします。
-
-以後、**povo2.0 session keeper** が毎時、時刻の先頭を避けて確認します。暗号化された次回目標が 65 分以内に入った場合だけセッションを更新して Runner 内で待機し、目標分に達してから最大 1 回送信します。それ以外の確認は povo API に接続せず、ファイルもコミットしません。GitHub cron は遅延または欠落する可能性があり、秒単位の正確さは保証できません。詳細は [GitHub Actions ガイド](docs/GITHUB_ACTIONS.ja.md) を参照してください。
+以後は **povo2.0 session keeper** が毎時チェックし、予定時刻の 65 分前以内に入ったときだけセッションを更新して待機・送信します。詳細は [GitHub Actions ガイド](docs/GITHUB_ACTIONS.ja.md) を参照してください。
 
 ## Docker セルフホスト
 
-自分のサーバーで Worker と LAN WebUI を運用したい場合のモードです。自分のアカウントに対応する `credentials.xml` と `device.xml` を、正当な方法ですでに取得している必要があります。
+自宅サーバーや NAS で常駐運用したい場合の構成です：
 
 ```bash
 cp .env.example .env
 python3 tools/init_data.py --data-dir ./data
-cp /your/authorized/path/credentials.xml ./data/credentials.xml
-cp /your/authorized/path/device.xml ./data/device.xml
+cp /path/to/credentials.xml ./data/credentials.xml
+cp /path/to/device.xml ./data/device.xml
 chmod 600 ./data/*
 docker compose up -d --build
 ```
 
-`http://127.0.0.1:17820/` を開き、最初に読み取り専用の認証確認を実行します。既定値は `POVO_ENABLE_REDEMPTION=0` です。セッションと日時を確認した後に限り、`.env` を次のように変更します。
+`http://127.0.0.1:17820/` で認証チェックが通ることを確認してから、`.env` で自動適用を有効にします：
 
 ```dotenv
 POVO_ENABLE_REDEMPTION=1
 ```
 
-## セキュリティ境界
+## 注意点と既知の制限
 
-- Issue、Pull Request、通常の workflow input、ログ、スクリーンショットへ認証情報を記載しないでください。
-- `.env`、`data/`、XML、コード、復号済み状態を Git に追加しないでください。
-- Dashboard はループバックまたは信頼できる LAN のみに公開してください。外部公開には認証付き HTTPS リバースプロキシが必要です。
-- 送信結果を確認できない場合は、連続して再実行しないでください。
-- 詳細は [SECURITY.md](SECURITY.md) を参照してください。
+- ログイン API から既存 promo の正確な有効期限は取得できないため（JWT `exp` は短期トークン期限）、次回予定は適用成功時刻 + 7 日 1 分で計算します
+- 複数の add-on が同時に有効なアカウントでは `MULTIPLE_ADDONS_FOUND` が返る場合があります（未対応）
+- GitHub Actions の cron は遅延する場合があるため、安定した常駐運用には Docker モードを推奨します
+- `.env`、`data/`、`*.xml`、平文状態、コードは Git にコミットしないでください。セキュリティ詳細は [SECURITY.md](SECURITY.md) を参照してください
 
-## 既知の制限
+## 開発・テスト
 
-- 非公開 API のため、アプリ更新後に動作しなくなる可能性があります。
-- 複数の add-on があるアカウントでは `MULTIPLE_ADDONS_FOUND` が返る場合があり、未解決です。
-- GitHub のスケジュール実行は待機または遅延する場合があります。
-- 現在、ログイン後に既存 promo の有効期限を確実に読み取ることはできません。
-- メール OTP は利用者が 15 分以内に手動で設定する必要があります。
-- 本プロジェクトは本番品質または通信事業者の公式ツールではありません。
+```bash
+ruff check .
+mypy
+python3 -m unittest discover -s tests -v
+docker compose config
+docker compose build
+```
 
 ## コントリビューター
 
-貢献者情報は [CONTRIBUTORS.md](CONTRIBUTORS.md) を参照してください。OpenAI の AI コーディングアシスタント [@codex](https://github.com/codex) が、設計、実装、テスト、セキュリティ確認、多言語ドキュメントを支援しました。人間のメンテナーではありません。
+詳細は [CONTRIBUTORS.md](CONTRIBUTORS.md) を参照してください。[@azarashi11037](https://github.com/azarashi11037) がメンテナンスしており、開発には [@codex](https://github.com/codex) および **Google Antigravity (AGY)** の AI アシストを活用しています。
 
-## ライセンスと免責事項
+## ライセンス
 
-本プロジェクトは [MIT License](LICENSE) で公開されています。API、フィールド、業務ルールは変更される可能性があります。誤った利用により、セッション失効、重複送信、アカウント制限が発生する可能性があります。作者は明示・黙示を問わず保証を行わず、利用者が自己責任で使用するものとします。
+[MIT License](LICENSE)
 
 ---
 
 <a id="en"></a>
 
-# povo2.0 promo automation (experimental)
+# povo2.0 promo automation
 
 [简体中文](#zh-hans) | [繁體中文](#zh-hant) | [日本語](#ja) | [English](#en)
 
-An unofficial, self-hosted scheduler for povo2.0 promo codes. It can use GitHub Actions to perform email OTP login, store the session in an encrypted bundle, and run on a schedule. A Docker deployment with a LAN management dashboard is also available.
+A self-hosted scheduler for povo2.0 promo codes. It supports two-stage email OTP login and encrypted scheduling via GitHub Actions, as well as a persistent Docker service with a LAN web dashboard.
 
-This repository is maintained as public source and a deployment template; it does not host the maintainer's active account state. Each user should keep encrypted `state/session.enc` and Repository Secrets in a separate runner repository, isolating source maintenance from live account operation.
+> [!NOTE]
+> Unofficial, self-hosted tool built on undocumented povo2.0 mobile APIs and not affiliated with povo2.0/KDDI. Endpoints may change with app updates; use at your own discretion. Keep live account state (`state/session.enc`) and Secrets in your own separate private repository.
 
-> [!WARNING]
-> This project uses undocumented APIs that may change with povo2.0 app updates. It is not supported or endorsed by povo2.0/KDDI. Use only accounts you are authorized to manage and review the applicable terms yourself. The project does not bypass OTP, TLS verification, root restrictions, or access controls.
+## Features
 
-## What the user provides
-
-The recommended GitHub Actions flow needs only:
-
-1. the povo2.0 login email address;
-2. the latest six-digit OTP received by email;
-3. a reusable promo code.
-
-These values are not entered together in a public form. To keep the email address, OTP, and promo code out of Actions history, they are stored as GitHub Repository Secrets in two stages. After initialization, the email, OTP, and promo-code secrets can be deleted; only `POVO_BUNDLE_KEY` must remain.
-
-## Implemented features
-
-- Two-stage email OTP login without a continuously running Android VM
-- AES-256-GCM encryption for the session, device data, promo code, and schedule state
-- Plaintext available only inside an ephemeral GitHub-hosted runner
-- Periodic session refresh and at most one submission after an event becomes due
-- Fail-closed `unknown` state when the result cannot be confirmed
-- Allowlist-based logs that omit tokens, device IDs, user IDs, and promo codes
-- Optional import of an existing authorized Android session
-- Docker worker and a dashboard bound to `127.0.0.1` by default
-- CI syntax checks, unit tests, Compose validation, and Docker builds
+- **Two-stage email OTP login**: initialize sessions directly in GitHub Actions without running an Android VM
+- **Encrypted state bundle**: sessions, device metadata, promo code, and schedule are encrypted at rest with AES-256-GCM (scrypt KDF); plaintext exists only inside the ephemeral runner
+- **Single-submit safeguard**: refreshes short-lived tokens automatically and submits at most once after due time; unconfirmed outcomes enter `unknown` and halt retries
+- **Allowlisted logging**: omits tokens, device IDs, user IDs, and promo codes from logs
+- **Flexible deployment**: run on GitHub Actions or self-host with Docker Worker + LAN WebUI (bound to `127.0.0.1` by default)
+- **Automated checks**: CI runs `ruff`, `mypy --strict`, unit tests, Compose validation, and Docker image builds
 
 ## GitHub Actions quick start
 
-1. Fork this repository.
-2. In **Settings → Actions → General → Workflow permissions**, allow Actions to read and write repository contents.
-3. In **Settings → Secrets and variables → Actions**, create:
-   - `POVO_BUNDLE_KEY`: at least 20 characters; a random value is recommended.
-   - `POVO_LOGIN_EMAIL`: your povo2.0 login email address.
+Prepare your povo2.0 login email, the latest 6-digit email OTP, and a reusable promo code, then configure Repository Secrets in two steps:
+
+1. Create a repo from this template or fork it (**Private** recommended).
+2. Enable **Read and write permissions** under **Settings → Actions → General → Workflow permissions**.
+3. Add two Secrets under **Settings → Secrets and variables → Actions**:
+   - `POVO_BUNDLE_KEY`: random passphrase of at least 20 characters (keep permanently)
+   - `POVO_LOGIN_EMAIL`: your povo2.0 login email
 4. Run **Start povo2.0 email login** and wait for the OTP email.
-5. Immediately create:
-   - `POVO_LOGIN_OTP`: the six-digit code from the latest email.
-   - `POVO_PROMO_CODE`: the promo code.
-6. Within 15 minutes, run **Finish povo2.0 login and redeem once**. Running this workflow explicitly confirms the first redemption. After confirmed success, the next due time is automatically set to 7 days and 1 minute after that success; no date entry is required.
-7. After `state/session.enc` appears, delete `POVO_LOGIN_EMAIL`, `POVO_LOGIN_OTP`, and `POVO_PROMO_CODE`. Keep `POVO_BUNDLE_KEY`.
+5. Add:
+   - `POVO_LOGIN_OTP`: the latest 6-digit code from the email
+   - `POVO_PROMO_CODE`: your promo code
+6. Within 15 minutes, run **Finish povo2.0 login and redeem once**. Upon confirmed success, the next run is automatically scheduled for 7 days and 1 minute later.
+7. Once `state/session.enc` is committed, delete `POVO_LOGIN_EMAIL`, `POVO_LOGIN_OTP`, and `POVO_PROMO_CODE`, keeping only `POVO_BUNDLE_KEY`.
 
-The current login/account-check endpoint has no verified, reliable promo-expiration field. JWT expiry is only the short-lived login-token expiry and must not be treated as the plan expiry. The recommended flow therefore starts from the confirmed first-redemption time instead of guessing or misreading an expiration date.
-
-The **povo2.0 session keeper** then checks hourly away from the top of the hour. Only when the encrypted target is within 65 minutes does it refresh the session and wait inside the runner, submitting at most once after the target minute arrives. Other checks neither call the povo API nor commit files. GitHub cron can still be delayed or dropped and cannot guarantee second-level timing. See the [GitHub Actions guide](docs/GITHUB_ACTIONS.en.md).
+After setup, **povo2.0 session keeper** checks hourly and only refreshes/waits when the target minute is within 65 minutes, skipping all other runs. See the [GitHub Actions guide](docs/GITHUB_ACTIONS.en.md) for full details and Android session import.
 
 ## Docker self-hosting
 
-Docker mode is intended for users who want the worker and LAN WebUI on their own server. It requires authorized `credentials.xml` and `device.xml` files that match the user's own account.
+For persistent operation with the LAN dashboard on your own server or NAS:
 
 ```bash
 cp .env.example .env
 python3 tools/init_data.py --data-dir ./data
-cp /your/authorized/path/credentials.xml ./data/credentials.xml
-cp /your/authorized/path/device.xml ./data/device.xml
+cp /path/to/credentials.xml ./data/credentials.xml
+cp /path/to/device.xml ./data/device.xml
 chmod 600 ./data/*
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:17820/` and run the read-only authentication check first. Redemption is disabled by default with `POVO_ENABLE_REDEMPTION=0`. Only after verifying the session and schedule should `.env` be changed to:
+Open `http://127.0.0.1:17820/` to verify authentication, then enable redemption in `.env`:
 
 ```dotenv
 POVO_ENABLE_REDEMPTION=1
 ```
 
-## Security boundary
+## Notes & known limitations
 
-- Never submit authentication material in issues, pull requests, normal workflow inputs, logs, or screenshots.
-- Never commit `.env`, `data/`, XML files, promo codes, or decrypted state.
-- Bind the dashboard only to loopback or a trusted LAN. Remote exposure requires an authenticated HTTPS reverse proxy.
-- Do not repeatedly rerun a submission whose result is uncertain.
-- See [SECURITY.md](SECURITY.md) for details.
+- Login/profile endpoints do not expose a reliable promo expiration timestamp (JWT `exp` is only the short-lived session token), so scheduling counts 7 days and 1 minute from each confirmed redemption.
+- Accounts with multiple concurrent add-ons may return `MULTIPLE_ADDONS_FOUND` (currently unhandled).
+- GitHub Actions cron schedules can be delayed; use Docker self-hosting for reliable timing and persistent session refresh.
+- Never commit `.env`, `data/`, `*.xml`, decrypted state, or promo codes to Git. See [SECURITY.md](SECURITY.md) for security details.
 
-## Known limitations
+## Development & testing
 
-- Undocumented APIs may stop working after an app update.
-- Accounts with multiple add-ons may return `MULTIPLE_ADDONS_FOUND`; this is unresolved.
-- GitHub scheduled jobs may queue or run late.
-- The expiration of an existing promo cannot currently be read reliably after login.
-- The user must still provide the email OTP manually within 15 minutes.
-- This is not a production-grade or carrier-supported tool.
+```bash
+ruff check .
+mypy
+python3 -m unittest discover -s tests -v
+docker compose config
+docker compose build
+```
 
 ## Contributors
 
-See [CONTRIBUTORS.md](CONTRIBUTORS.md). OpenAI's AI coding assistant [@codex](https://github.com/codex) assisted with architecture, implementation, testing, security review, and multilingual documentation. It is not a human maintainer.
+See [CONTRIBUTORS.md](CONTRIBUTORS.md). Maintained by [@azarashi11037](https://github.com/azarashi11037), with AI-assisted development from [@codex](https://github.com/codex) and **Google Antigravity (AGY)**.
 
-## License and disclaimer
+## License
 
-This project is licensed under the [MIT License](LICENSE). APIs, fields, and business rules may change. Misuse can invalidate sessions, cause duplicate submissions, or trigger account restrictions. The software is provided without warranty; users assume all risk.
+[MIT License](LICENSE)

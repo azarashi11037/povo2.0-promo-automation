@@ -1,94 +1,79 @@
-# povo2.0 promo automation (experimental)
+# povo2.0 promo automation
 
 [简体中文](README.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | English
 
-An unofficial, self-hosted scheduler for povo2.0 promo codes. It can use GitHub Actions to perform email OTP login, store the session in an encrypted bundle, and run on a schedule. A Docker deployment with a LAN management dashboard is also available.
+A self-hosted scheduler for povo2.0 promo codes. It supports two-stage email OTP login and encrypted scheduling via GitHub Actions, as well as a persistent Docker service with a LAN web dashboard.
 
-This repository is maintained as public source and a deployment template; it does not host the maintainer's active account state. Each user should keep encrypted `state/session.enc` and Repository Secrets in a separate runner repository, isolating source maintenance from live account operation.
+> [!NOTE]
+> Unofficial, self-hosted tool built on undocumented povo2.0 mobile APIs and not affiliated with povo2.0/KDDI. Endpoints may change with app updates; use at your own discretion. Keep live account state (`state/session.enc`) and Secrets in your own separate private repository.
 
-> [!WARNING]
-> This project uses undocumented APIs that may change with povo2.0 app updates. It is not supported or endorsed by povo2.0/KDDI. Use only accounts you are authorized to manage and review the applicable terms yourself. The project does not bypass OTP, TLS verification, root restrictions, or access controls.
+## Features
 
-## What the user provides
-
-The recommended GitHub Actions flow needs only:
-
-1. the povo2.0 login email address;
-2. the latest six-digit OTP received by email;
-3. a reusable promo code.
-
-These values are not entered together in a public form. To keep the email address, OTP, and promo code out of Actions history, they are stored as GitHub Repository Secrets in two stages. After initialization, the email, OTP, and promo-code secrets can be deleted; only `POVO_BUNDLE_KEY` must remain.
-
-## Implemented features
-
-- Two-stage email OTP login without a continuously running Android VM
-- AES-256-GCM encryption for the session, device data, promo code, and schedule state
-- Plaintext available only inside an ephemeral GitHub-hosted runner
-- Periodic session refresh and at most one submission after an event becomes due
-- Fail-closed `unknown` state when the result cannot be confirmed
-- Allowlist-based logs that omit tokens, device IDs, user IDs, and promo codes
-- Optional import of an existing authorized Android session
-- Docker worker and a dashboard bound to `127.0.0.1` by default
-- CI syntax checks, unit tests, Compose validation, and Docker builds
+- **Two-stage email OTP login**: initialize sessions directly in GitHub Actions without running an Android VM
+- **Encrypted state bundle**: sessions, device metadata, promo code, and schedule are encrypted at rest with AES-256-GCM (scrypt KDF); plaintext exists only inside the ephemeral runner
+- **Single-submit safeguard**: refreshes short-lived tokens automatically and submits at most once after due time; unconfirmed outcomes enter `unknown` and halt retries
+- **Allowlisted logging**: omits tokens, device IDs, user IDs, and promo codes from logs
+- **Flexible deployment**: run on GitHub Actions or self-host with Docker Worker + LAN WebUI (bound to `127.0.0.1` by default)
+- **Automated checks**: CI runs `ruff`, `mypy --strict`, unit tests, Compose validation, and Docker image builds
 
 ## GitHub Actions quick start
 
-1. Fork this repository.
-2. In **Settings → Actions → General → Workflow permissions**, allow Actions to read and write repository contents.
-3. In **Settings → Secrets and variables → Actions**, create:
-   - `POVO_BUNDLE_KEY`: at least 20 characters; a random value is recommended.
-   - `POVO_LOGIN_EMAIL`: your povo2.0 login email address.
+Prepare your povo2.0 login email, the latest 6-digit email OTP, and a reusable promo code, then configure Repository Secrets in two steps:
+
+1. Create a repo from this template or fork it (**Private** recommended).
+2. Enable **Read and write permissions** under **Settings → Actions → General → Workflow permissions**.
+3. Add two Secrets under **Settings → Secrets and variables → Actions**:
+   - `POVO_BUNDLE_KEY`: random passphrase of at least 20 characters (keep permanently)
+   - `POVO_LOGIN_EMAIL`: your povo2.0 login email
 4. Run **Start povo2.0 email login** and wait for the OTP email.
-5. Immediately create:
-   - `POVO_LOGIN_OTP`: the six-digit code from the latest email.
-   - `POVO_PROMO_CODE`: the promo code.
-6. Within 15 minutes, run **Finish povo2.0 login and redeem once**. Running this workflow explicitly confirms the first redemption. After confirmed success, the next due time is automatically set to 7 days and 1 minute after that success; no date entry is required.
-7. After `state/session.enc` appears, delete `POVO_LOGIN_EMAIL`, `POVO_LOGIN_OTP`, and `POVO_PROMO_CODE`. Keep `POVO_BUNDLE_KEY`.
+5. Add:
+   - `POVO_LOGIN_OTP`: the latest 6-digit code from the email
+   - `POVO_PROMO_CODE`: your promo code
+6. Within 15 minutes, run **Finish povo2.0 login and redeem once**. Upon confirmed success, the next run is automatically scheduled for 7 days and 1 minute later.
+7. Once `state/session.enc` is committed, delete `POVO_LOGIN_EMAIL`, `POVO_LOGIN_OTP`, and `POVO_PROMO_CODE`, keeping only `POVO_BUNDLE_KEY`.
 
-The current login/account-check endpoint has no verified, reliable promo-expiration field. JWT expiry is only the short-lived login-token expiry and must not be treated as the plan expiry. The recommended flow therefore starts from the confirmed first-redemption time instead of guessing or misreading an expiration date.
-
-The **povo2.0 session keeper** then checks hourly away from the top of the hour. Only when the encrypted target is within 65 minutes does it refresh the session and wait inside the runner, submitting at most once after the target minute arrives. Other checks neither call the povo API nor commit files. GitHub cron can still be delayed or dropped and cannot guarantee second-level timing. See the [GitHub Actions guide](docs/GITHUB_ACTIONS.en.md).
+After setup, **povo2.0 session keeper** checks hourly and only refreshes/waits when the target minute is within 65 minutes, skipping all other runs. See the [GitHub Actions guide](docs/GITHUB_ACTIONS.en.md) for full details and Android session import.
 
 ## Docker self-hosting
 
-Docker mode is intended for users who want the worker and LAN WebUI on their own server. It requires authorized `credentials.xml` and `device.xml` files that match the user's own account.
+For persistent operation with the LAN dashboard on your own server or NAS:
 
 ```bash
 cp .env.example .env
 python3 tools/init_data.py --data-dir ./data
-cp /your/authorized/path/credentials.xml ./data/credentials.xml
-cp /your/authorized/path/device.xml ./data/device.xml
+cp /path/to/credentials.xml ./data/credentials.xml
+cp /path/to/device.xml ./data/device.xml
 chmod 600 ./data/*
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:17820/` and run the read-only authentication check first. Redemption is disabled by default with `POVO_ENABLE_REDEMPTION=0`. Only after verifying the session and schedule should `.env` be changed to:
+Open `http://127.0.0.1:17820/` to verify authentication, then enable redemption in `.env`:
 
 ```dotenv
 POVO_ENABLE_REDEMPTION=1
 ```
 
-## Security boundary
+## Notes & known limitations
 
-- Never submit authentication material in issues, pull requests, normal workflow inputs, logs, or screenshots.
-- Never commit `.env`, `data/`, XML files, promo codes, or decrypted state.
-- Bind the dashboard only to loopback or a trusted LAN. Remote exposure requires an authenticated HTTPS reverse proxy.
-- Do not repeatedly rerun a submission whose result is uncertain.
-- See [SECURITY.md](SECURITY.md) for details.
+- Login/profile endpoints do not expose a reliable promo expiration timestamp (JWT `exp` is only the short-lived session token), so scheduling counts 7 days and 1 minute from each confirmed redemption.
+- Accounts with multiple concurrent add-ons may return `MULTIPLE_ADDONS_FOUND` (currently unhandled).
+- GitHub Actions cron schedules can be delayed; use Docker self-hosting for reliable timing and persistent session refresh.
+- Never commit `.env`, `data/`, `*.xml`, decrypted state, or promo codes to Git. See [SECURITY.md](SECURITY.md) for security details.
 
-## Known limitations
+## Development & testing
 
-- Undocumented APIs may stop working after an app update.
-- Accounts with multiple add-ons may return `MULTIPLE_ADDONS_FOUND`; this is unresolved.
-- GitHub scheduled jobs may queue or run late.
-- The expiration of an existing promo cannot currently be read reliably after login.
-- The user must still provide the email OTP manually within 15 minutes.
-- This is not a production-grade or carrier-supported tool.
+```bash
+ruff check .
+mypy
+python3 -m unittest discover -s tests -v
+docker compose config
+docker compose build
+```
 
 ## Contributors
 
-See [CONTRIBUTORS.md](CONTRIBUTORS.md). OpenAI's AI coding assistant [@codex](https://github.com/codex) assisted with architecture, implementation, testing, security review, and multilingual documentation. It is not a human maintainer.
+See [CONTRIBUTORS.md](CONTRIBUTORS.md). Maintained by [@azarashi11037](https://github.com/azarashi11037), with AI-assisted development from [@codex](https://github.com/codex) and **Google Antigravity (AGY)**.
 
-## License and disclaimer
+## License
 
-This project is licensed under the [MIT License](LICENSE). APIs, fields, and business rules may change. Misuse can invalidate sessions, cause duplicate submissions, or trigger account restrictions. The software is provided without warranty; users assume all risk.
+[MIT License](LICENSE)

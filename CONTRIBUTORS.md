@@ -1,6 +1,7 @@
 # Contributors
 
-- **azarashi11037** — project owner, requirements, infrastructure, and validation
-- **[OpenAI Codex](https://github.com/codex)** — AI-assisted architecture, implementation, testing, security review, and multilingual documentation
+- **[@azarashi11037](https://github.com/azarashi11037)** — project owner, maintainer, infrastructure, and validation
+- **[OpenAI Codex](https://github.com/codex)** — AI-assisted initial architecture, implementation, security review, and multilingual documentation
+- **Google Antigravity (AGY)** — AI-assisted refactoring, performance optimization, strict typing, test expansion, and repository maintenance
 
-OpenAI Codex is an AI coding assistant, not a human maintainer. Commits authored by Codex use OpenAI's recognized `@codex` GitHub identity so the repository's contributor graph reflects the actual author without inventing an account.
+Going forward, AI-assisted commits are authored and maintained under `@azarashi11037`.
